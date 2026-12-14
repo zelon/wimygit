@@ -55,7 +55,7 @@ function IconPlugin({ className = "w-6 h-6" }: { className?: string }) {
 const BASE_BTN =
   "flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 min-w-[56px] text-[11px] rounded transition-colors shrink-0 border disabled:opacity-40";
 const IDLE_BTN =
-  "bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-600";
+  "bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 enabled:hover:bg-gray-200 enabled:hover:border-gray-400 enabled:active:bg-gray-300 dark:enabled:hover:bg-gray-500 dark:enabled:hover:border-gray-400 dark:enabled:active:bg-gray-600";
 
 interface PluginButtonsProps {
   plugins: PluginInfo[];
