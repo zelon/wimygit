@@ -276,6 +276,33 @@ export async function gitStage(cwd: string, files: string[]): Promise<string> {
   return runGitSimple(["add", ...files], cwd);
 }
 
+/**
+ * Stage every change in the repo (modified, deleted and untracked files) with
+ * `git add -A`, without listing paths on the command line. Note that this also
+ * marks conflicted files as resolved, so callers must not use it while there
+ * are conflicts.
+ */
+export async function gitStageAll(cwd: string): Promise<string> {
+  return runGitSimple(["add", "-A"], cwd);
+}
+
+/**
+ * Paths (relative to the repo root) of files that currently have conflicts,
+ * read from the index with `git ls-files -u`, so it does not depend on a
+ * possibly stale status.
+ */
+export async function getUnmergedPaths(cwd: string): Promise<Set<string>> {
+  // -z: NUL-separated records with unquoted paths. Each record is
+  // "<mode> <object> <stage>\t<path>"; a conflicted path has one per stage.
+  const out = await runGitSimple(["ls-files", "-u", "-z", "--full-name"], cwd);
+  const paths = new Set<string>();
+  for (const record of out.split("\0")) {
+    const tab = record.indexOf("\t");
+    if (tab >= 0) paths.add(record.slice(tab + 1));
+  }
+  return paths;
+}
+
 export async function gitUnstage(
   cwd: string,
   files: string[]

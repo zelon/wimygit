@@ -6,6 +6,8 @@ import { confirm as tauriConfirm, message as tauriMessage } from "@tauri-apps/pl
 import {
     getGitStatus,
     gitStage,
+    gitStageAll,
+    getUnmergedPaths,
     gitUnstage,
     gitDiscard,
     gitCommit,
@@ -1456,12 +1458,40 @@ export function PendingTab({
         }
     };
 
-    const handleStageAll = () => {
-        const files = [
-            ...(status?.modified || []).map((f) => f.filename),
-            ...(status?.untracked || []).map((f) => f.filename),
-        ];
-        if (files.length > 0) handleStage(files);
+    const handleStageAll = async () => {
+        try {
+            // Ask git, not the shown status: conflicts may have appeared since
+            // the last refresh (e.g. a merge run outside the app).
+            const unmerged = await getUnmergedPaths(repoPath);
+            if (unmerged.size === 0) {
+                // One `git add -A`, which also avoids the command-line length
+                // limit that a long file list can hit on Windows.
+                await gitStageAll(repoPath);
+                await fetchStatus();
+                return;
+            }
+            if ((status?.unmerged.length ?? 0) === 0) {
+                // The shown list predates these conflicts; refresh it rather
+                // than staging files from it.
+                await fetchStatus();
+                setError(
+                    "Conflicts were found, so nothing was staged. The file list has been refreshed; check it and try again.",
+                );
+                return;
+            }
+            // `git add -A` would mark conflicted files as resolved, so list
+            // the files and leave the conflicted ones out.
+            const files = [
+                ...(status?.modified || []).map((f) => f.filename),
+                ...(status?.untracked || []).map((f) => f.filename),
+            ].filter((f) => !unmerged.has(f));
+            if (files.length > 0) {
+                await gitStage(repoPath, files);
+                await fetchStatus();
+            }
+        } catch (e) {
+            setError(String(e));
+        }
     };
 
     const handleUnstageAll = () => {
