@@ -44,6 +44,25 @@ export async function getRepoState(cwd: string): Promise<RepoState> {
   return invoke<RepoState>("get_repo_state", { cwd });
 }
 
+/** Where HEAD is: on a branch, detached, or detached because a rebase is in progress. */
+export type HeadState =
+  | { kind: "branch" }
+  | { kind: "detached" }
+  | { kind: "rebasing"; detail: string | null };
+
+export async function getHeadState(cwd: string): Promise<HeadState> {
+  const [branch, repoState] = await Promise.all([
+    getCurrentBranch(cwd),
+    getRepoState(cwd).catch(() => null),
+  ]);
+  // HEAD is detached during a rebase; report the rebase instead of a bare detached HEAD.
+  if (repoState?.state === "rebase" || repoState?.state === "rebase-interactive") {
+    return { kind: "rebasing", detail: repoState.detail };
+  }
+  // `git branch --show-current` prints nothing when HEAD is detached.
+  return branch === "" ? { kind: "detached" } : { kind: "branch" };
+}
+
 export async function isGitRepository(path: string): Promise<boolean> {
   return invoke<boolean>("is_git_repository", { path });
 }

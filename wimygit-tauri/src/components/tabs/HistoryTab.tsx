@@ -10,6 +10,8 @@ import {
   getLocalOnlyBranches,
   getStaleBranches,
   getRemotes,
+  getHeadState,
+  type HeadState,
   type CommitInfo,
   type CommitFile,
   type SelectedDiffInfo,
@@ -45,7 +47,8 @@ function parseRefNames(refNames: string) {
     .filter(Boolean)
     .map((r) => {
       if (r.startsWith("HEAD ->")) return { label: r.replace("HEAD -> ", ""), kind: "head" as const };
-      if (r === "HEAD") return { label: "HEAD", kind: "head" as const };
+      // A bare "HEAD" (without "-> branch") in %D means HEAD is detached.
+      if (r === "HEAD") return { label: "detached HEAD", kind: "detached" as const };
       if (r.startsWith("tag: ")) return { label: r.replace("tag: ", ""), kind: "tag" as const };
       if (r.includes("/")) return { label: r, kind: "remote" as const };
       return { label: r, kind: "branch" as const };
@@ -54,6 +57,8 @@ function parseRefNames(refNames: string) {
 
 const REF_BADGE: Record<string, string> = {
   head: "bg-green-600 text-white",
+  detached: "bg-orange-500 text-orange-950",
+  rebasing: "bg-violet-500 text-white",
   branch: "bg-blue-500 text-white",
   remote: "bg-gray-500 text-white",
   tag: "bg-yellow-500 text-white",
@@ -367,6 +372,7 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, o
   const [allBranches, setAllBranches] = useState(true);
   const [staleBranches, setStaleBranches] = useState<Set<string>>(new Set());
   const [localOnlyBranches, setLocalOnlyBranches] = useState<Set<string>>(new Set());
+  const [headState, setHeadState] = useState<HeadState>({ kind: "branch" });
 
   // ── load history ──────────────────────────────────────────────────────────
 
@@ -430,6 +436,15 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, o
       .catch(() => { if (!cancelled) setLocalOnlyBranches(new Set()); });
     return () => { cancelled = true; };
   }, [repoPath, refreshKey]);
+
+  useEffect(() => {
+    if (!repoPath) return;
+    let cancelled = false;
+    getHeadState(repoPath)
+      .then((s) => { if (!cancelled) setHeadState(s); })
+      .catch(() => { if (!cancelled) setHeadState({ kind: "branch" }); });
+    return () => { cancelled = true; };
+  }, [repoPath, refreshKey, silentRefreshKey]);
 
   // ── select commit → load files + parents ─────────────────────────────────
 
@@ -625,6 +640,21 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, o
                   </span>
                 )}
                 {refs.map((r, i) => {
+                  if (r.kind === "detached") {
+                    // HEAD is also detached during a rebase; show the rebase instead.
+                    const rebasing = headState.kind === "rebasing";
+                    return (
+                      <span
+                        key={i}
+                        title={rebasing
+                          ? (headState.detail ?? "Rebase in progress")
+                          : "HEAD points to this commit, not to a branch"}
+                        className={`inline-flex items-center shrink-0 rounded text-[13px] px-[5px] leading-5 font-medium ${rebasing ? REF_BADGE.rebasing : REF_BADGE.detached}`}
+                      >
+                        {rebasing ? "rebasing" : r.label}
+                      </span>
+                    );
+                  }
                   const isStale = r.kind === "remote" && staleBranches.has(r.label);
                   const isLocalOnly = (r.kind === "branch" || r.kind === "head") && localOnlyBranches.has(r.label);
                   const isCurrent = r.kind === "head";
