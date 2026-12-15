@@ -65,6 +65,17 @@ Requirements: Node.js 24+, a stable Rust toolchain, and (on Linux) `libwebkit2gt
 - Rust code follows standard `rustfmt` formatting.
 - See [`.editorconfig`](.editorconfig) for shared editor settings.
 
+## Validating the winget Manifest
+
+Before submitting a new version to [winget-pkgs](https://github.com/microsoft/winget-pkgs), validate the manifest and test-install it locally. Pull the latest changes into your local clone of `winget-pkgs`, then run (replace `<version>` with the new version):
+
+```powershell
+winget validate --manifest winget-pkgs\manifests\w\Wimysoft\wimygit\<version>
+winget install --manifest winget-pkgs\manifests\w\Wimysoft\wimygit\<version>
+```
+
+> Installing from a local manifest requires enabling it once with `winget settings --enable LocalManifestFiles` (run as administrator).
+
 ## Contributing
 
 1. Fork the repository
