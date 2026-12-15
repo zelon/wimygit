@@ -285,13 +285,13 @@ function ContextMenu({ x, y, commit, repoPath, localOnlyBranches, staleBranches,
       submenu: switchSubmenu,
     },
     {
-      label: "Create Branch here…", action: () => {
+      label: "Create Branch…", action: () => {
         onClose();
         onOpenCreateBranch(commit.hash);
       }
     },
     {
-      label: "Create Tag here…", action: () => {
+      label: "Create Tag…", action: () => {
         onClose();
         onOpenCreateTag(commit.hash);
       }
