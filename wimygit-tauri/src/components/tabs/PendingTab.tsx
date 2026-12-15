@@ -1919,14 +1919,6 @@ export function PendingTab({
                               }
                             : undefined
                     }
-                    action={
-                        stagedFiles.length > 0
-                            ? {
-                                  label: "Unstage All",
-                                  onClick: handleUnstageAll,
-                              }
-                            : undefined
-                    }
                 />
                 <div className="overflow-y-auto min-h-[2.5rem]">
                     {stagedFiles.length === 0 ? (
@@ -1971,7 +1963,8 @@ export function PendingTab({
                 <div className="h-2.5 shrink-0" />
             </div>
 
-            {/* ── Stage bar: actions that move unstaged files up to staged ── */}
+            {/* ── Stage bar: moves files between the lists around it (↑ stage
+                 into the staged list above, ⇊ unstage into the list below) ── */}
             <div className="shrink-0 flex items-center justify-center gap-2 px-3 py-1 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
                 <button
                     onClick={handleStageSelected}
@@ -2001,6 +1994,23 @@ export function PendingTab({
                     ⇈ Stage All
                     {unstagedFiles.length > 0
                         ? ` (${unstagedFiles.length})`
+                        : ""}
+                </button>
+                {/* Divider, with extra space so Stage All and Unstage All are not mistaken */}
+                <div className="w-px h-4 mx-4 bg-gray-300 dark:bg-gray-600" />
+                <button
+                    onClick={handleUnstageAll}
+                    disabled={stagedFiles.length === 0}
+                    title={
+                        stagedFiles.length > 0
+                            ? `Unstage all ${stagedFiles.length} staged file(s)`
+                            : "No staged changes"
+                    }
+                    className="px-6 py-1 text-xs rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                    ⇊ Unstage All
+                    {stagedFiles.length > 0
+                        ? ` (${stagedFiles.length})`
                         : ""}
                 </button>
             </div>
