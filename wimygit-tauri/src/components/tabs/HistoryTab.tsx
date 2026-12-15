@@ -11,6 +11,7 @@ import {
   getStaleBranches,
   getRemotes,
   getHeadState,
+  runGit,
   type HeadState,
   type CommitInfo,
   type CommitFile,
@@ -53,6 +54,22 @@ function parseRefNames(refNames: string) {
       if (r.includes("/")) return { label: r, kind: "remote" as const };
       return { label: r, kind: "branch" as const };
     });
+}
+
+function BranchIcon({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" className="shrink-0">
+      <path d="M11.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5zm-2.25.75a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.493 2.493 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25zM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5zM3.5 3.25a.75.75 0 1 1 1.5 0 .75.75 0 0 1-1.5 0z" />
+    </svg>
+  );
+}
+
+function CommitIcon({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" className="shrink-0">
+      <path d="M11.93 8.5a4.002 4.002 0 0 1-7.86 0H.75a.75.75 0 0 1 0-1.5h3.32a4.002 4.002 0 0 1 7.86 0h3.32a.75.75 0 0 1 0 1.5Zm-1.43-.75a2.5 2.5 0 1 0-5 0 2.5 2.5 0 0 0 5 0Z" />
+    </svg>
+  );
 }
 
 const REF_BADGE: Record<string, string> = {
@@ -106,8 +123,37 @@ interface ContextMenuProps {
   onShowPending?: () => void;
 }
 
+interface MenuItem {
+  label: string;
+  action?: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  title?: string;
+  submenu?: MenuItem[];
+  /** When set, a branch badge with this name is shown after the label. */
+  branch?: { name: string; current: boolean };
+  /** When set, a commit badge with this (short) id is shown after the label. */
+  commit?: string;
+}
+
 function ContextMenu({ x, y, commit, repoPath, localOnlyBranches, staleBranches, selectedForCompare, onClose, onRefresh, onOpenCreateBranch, onOpenCreateTag, onOpenCompare, onShowPending }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const [openSubmenu, setOpenSubmenu] = useState<number | null>(null);
+
+  // Local branches pointing at this commit. Queried from refs/heads because
+  // %D cannot tell a local "feature/x" from a remote-tracking "origin/x".
+  const [localBranches, setLocalBranches] = useState<string[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    runGit(["for-each-ref", "--points-at", commit.hash, "--format=%(refname:short)", "refs/heads"], repoPath)
+      .then((r) => {
+        if (cancelled) return;
+        setLocalBranches(r.exit_code === 0 ? r.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : []);
+      })
+      .catch(() => { if (!cancelled) setLocalBranches([]); });
+    return () => { cancelled = true; };
+  }, [commit.hash, repoPath]);
+  const currentBranch = parseRefNames(commit.ref_names).find((r) => r.kind === "head")?.label;
 
   useEffect(() => {
     const h = (e: MouseEvent) => { if (e.button !== 0) return; if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
@@ -200,7 +246,30 @@ function ContextMenu({ x, y, commit, repoPath, localOnlyBranches, staleBranches,
     .filter(r => r.kind === "remote" && staleBranches.has(r.label))
     .map(r => r.label);
 
-  const items: { label: string; action: () => void; danger?: boolean }[] = [
+  // Switch is only meaningful for a single commit; with 2 rows selected the
+  // target is ambiguous, so the whole menu is disabled.
+  const multiSelected = selectedForCompare.length >= 2;
+  const switchSubmenu: MenuItem[] = [
+    ...(localBranches ?? []).map((branch): MenuItem => {
+      const isCurrent = branch === currentBranch;
+      return {
+        label: "Switch",
+        branch: { name: branch, current: isCurrent },
+        disabled: multiSelected || isCurrent,
+        title: isCurrent ? `Already on ${branch}` : `git switch ${branch}`,
+        action: () => run(["switch", branch]),
+      };
+    }),
+    {
+      label: "Switch --detach",
+      commit: commit.short_hash,
+      disabled: multiSelected,
+      title: `git switch --detach ${commit.short_hash}\nHEAD will point to this commit, not to a branch.`,
+      action: () => run(["switch", "--detach", commit.hash]),
+    },
+  ];
+
+  const items: MenuItem[] = [
     ...(selectedForCompare.length === 2 && onOpenCompare ? [
       {
         label: "⇄ Compare commits",
@@ -208,7 +277,12 @@ function ContextMenu({ x, y, commit, repoPath, localOnlyBranches, staleBranches,
       },
       { label: "──", action: () => { } },
     ] : []),
-    { label: "Checkout", action: () => run(["checkout", commit.hash]) },
+    {
+      label: "Switch(Checkout)",
+      disabled: multiSelected,
+      title: multiSelected ? "Select a single commit to switch" : undefined,
+      submenu: switchSubmenu,
+    },
     {
       label: "Create Branch here…", action: () => {
         onClose();
@@ -296,15 +370,62 @@ function ContextMenu({ x, y, commit, repoPath, localOnlyBranches, staleBranches,
   return (
     <div ref={ref} style={{ position: "fixed", top: y, left: x, zIndex: 9999 }}
       className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded shadow-lg py-1 min-w-[200px] text-sm">
-      {items.map((item, i) =>
-        item.label === "──"
-          ? <div key={i} className="border-t border-gray-200 dark:border-gray-700 my-1" />
-          : <button key={i} onClick={item.action}
-            className={`w-full text-left px-4 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 ${item.danger ? "text-red-600 dark:text-red-400" : ""}`}>
-            {item.label}
-          </button>
-      )}
+      {items.map((item, i) => {
+        if (item.label === "──") {
+          return <div key={i} className="border-t border-gray-200 dark:border-gray-700 my-1" />;
+        }
+        if (item.submenu) {
+          const open = openSubmenu === i && !item.disabled;
+          return (
+            <div key={i} className="relative"
+              onMouseEnter={() => setOpenSubmenu(i)}
+              onMouseLeave={() => setOpenSubmenu(null)}>
+              <MenuButton item={item} active={open}
+                onClick={() => { if (!item.disabled) setOpenSubmenu(open ? null : i); }}
+                trailing="▸" />
+              {open && (
+                <div className="absolute left-full top-0 -mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded shadow-lg py-1 min-w-[220px]">
+                  {item.submenu.map((sub, j) => (
+                    <MenuButton key={j} item={sub} onClick={() => { if (!sub.disabled) sub.action?.(); }} />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        }
+        return <MenuButton key={i} item={item} onClick={() => { if (!item.disabled) item.action?.(); }} />;
+      })}
     </div>
+  );
+}
+
+function MenuButton({ item, onClick, active, trailing }: { item: MenuItem; onClick: () => void; active?: boolean; trailing?: string }) {
+  const color = item.disabled
+    ? "text-gray-400 dark:text-gray-500 cursor-default"
+    : item.danger
+    ? "text-red-600 dark:text-red-400 hover:bg-gray-100 dark:hover:bg-gray-700"
+    : "hover:bg-gray-100 dark:hover:bg-gray-700";
+  return (
+    <button onClick={onClick} title={item.title} aria-disabled={item.disabled || undefined}
+      className={`w-full flex items-center justify-between gap-4 text-left px-4 py-1.5 whitespace-nowrap ${color} ${active ? "bg-gray-100 dark:bg-gray-700" : ""}`}>
+      <span className="inline-flex items-center gap-1.5">
+        {item.label}
+        {item.branch && (
+          // Same colors as the History row badges; dimmed when the item is disabled.
+          <span className={`inline-flex items-center gap-0.5 rounded text-[11px] px-1 leading-4 ${item.branch.current ? REF_BADGE.head : REF_BADGE.branch} ${item.disabled ? "opacity-50" : ""}`}>
+            <BranchIcon size={10} />
+            {item.branch.name}
+          </span>
+        )}
+        {item.commit && (
+          <span className={`inline-flex items-center gap-0.5 rounded text-[11px] px-1 leading-4 font-mono bg-gray-500 text-white ${item.disabled ? "opacity-50" : ""}`}>
+            <CommitIcon size={10} />
+            {item.commit}
+          </span>
+        )}
+      </span>
+      {trailing && <span className="text-xs">{trailing}</span>}
+    </button>
   );
 }
 
@@ -677,9 +798,7 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, o
                     <span key={i} className={`inline-flex items-center shrink-0 leading-4 overflow-hidden rounded ${outerCls}`}>
                       <span className={`${isCurrent ? "text-[13px] px-[5px] leading-5" : "text-[10px] px-1 leading-4"} inline-flex items-center gap-0.5 ${nameBg}`}>
                         {(r.kind === "head" || r.kind === "branch" || r.kind === "remote") && (
-                          <svg width={isCurrent ? 13 : 10} height={isCurrent ? 13 : 10} viewBox="0 0 16 16" fill="currentColor" className="shrink-0">
-                            <path d="M11.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5zm-2.25.75a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.493 2.493 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25zM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5zM3.5 3.25a.75.75 0 1 1 1.5 0 .75.75 0 0 1-1.5 0z" />
-                          </svg>
+                          <BranchIcon size={isCurrent ? 13 : 10} />
                         )}
                         {r.kind === "tag" && (
                           <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" className="shrink-0">
