@@ -1894,7 +1894,7 @@ export function PendingTab({
                                 (stagedFiles.length === 0 && !amend) ||
                                 !commitMessage.trim()
                             }
-                            className="px-3 py-1 text-xs font-medium text-white bg-blue-600 rounded hover:bg-blue-700 disabled:opacity-40 whitespace-nowrap"
+                            className="min-w-[8rem] px-3 py-1 text-xs font-medium text-white bg-blue-600 rounded hover:bg-blue-700 disabled:opacity-40 whitespace-nowrap"
                         >
                             {amend ? "Amend" : "Commit"}
                         </button>
