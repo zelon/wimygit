@@ -1869,8 +1869,8 @@ export function PendingTab({
                 <div className="h-2.5 shrink-0" />
             </div>
 
-            {/* ── Stage Selected bar ── */}
-            <div className="shrink-0 flex items-center justify-center px-3 py-1 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
+            {/* ── Stage bar: actions that move unstaged files up to staged ── */}
+            <div className="shrink-0 flex items-center justify-center gap-2 px-3 py-1 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
                 <button
                     onClick={handleStageSelected}
                     disabled={selectedUnstaged.size === 0}
@@ -1884,8 +1884,22 @@ export function PendingTab({
                     ↑ Stage Selected
                     {selectedUnstaged.size > 0
                         ? ` (${selectedUnstaged.size})`
-                        : ""}{" "}
-                    ↑
+                        : ""}
+                </button>
+                <button
+                    onClick={handleStageAll}
+                    disabled={unstagedFiles.length === 0}
+                    title={
+                        unstagedFiles.length > 0
+                            ? `Stage all ${unstagedFiles.length} unstaged file(s)`
+                            : "No unstaged changes"
+                    }
+                    className="px-6 py-1 text-xs rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                    ⇈ Stage All
+                    {unstagedFiles.length > 0
+                        ? ` (${unstagedFiles.length})`
+                        : ""}
                 </button>
             </div>
 
@@ -2010,14 +2024,6 @@ export function PendingTab({
                                       disabled: unstagedFiles.length === 0,
                                       title: aiReviewTitle("unstaged"),
                                       label: `AI Review${aiBy}`,
-                                  }
-                                : undefined
-                        }
-                        action={
-                            unstagedFiles.length > 0
-                                ? {
-                                      label: "Stage All",
-                                      onClick: handleStageAll,
                                   }
                                 : undefined
                         }
