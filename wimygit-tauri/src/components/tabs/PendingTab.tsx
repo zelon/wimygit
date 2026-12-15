@@ -55,15 +55,22 @@ import {
 const UNTRACKED_REVIEW_MAX_CHARS = 50_000;
 const UNTRACKED_REVIEW_CONCURRENCY = 4;
 
+interface CommitDraft {
+    message: string;
+    amend: boolean;
+}
+const EMPTY_COMMIT_DRAFT: CommitDraft = { message: "", amend: false };
+
 interface PendingTabProps {
     repoPath: string;
     refreshKey: number;
     silentRefreshKey?: number;
     /** HEAD of the repo, loaded by App; null until loaded. */
     headState: HeadState | null;
-    /** Called after a successful commit so app-wide state (e.g. the
-     *  revert/merge banner, history) can refresh. */
-    onCommitted?: () => void;
+    /** Called after a successful commit, with the repo it was made in (not
+     *  necessarily the active one), so app-wide state (e.g. the
+     *  revert/merge banner, history) of that repo can refresh. */
+    onCommitted?: (repoPath: string) => void;
     // Marks a long-running operation on a repo (label) or its end (null),
     // so the app can cover that repo while it runs.
     onBusyChange?: (repoPath: string, label: string | null) => void;
@@ -951,8 +958,36 @@ export function PendingTab({
     const [mergeInfo, setMergeInfo] = useState<MergeInfo | null>(null);
     const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
     const [loading, setLoading] = useState(true);
-    const [commitMessage, setCommitMessage] = useState("");
-    const [amend, setAmend] = useState(false);
+    // Commit message and Amend are kept per repo: this tab is shared by all
+    // repo tabs, and a commit may finish after the user switched repos.
+    const [commitDrafts, setCommitDrafts] = useState<
+        Record<string, CommitDraft>
+    >({});
+    const commitMessage = commitDrafts[repoPath]?.message ?? "";
+    const amend = commitDrafts[repoPath]?.amend ?? false;
+    const updateCommitDraft = useCallback(
+        (repo: string, patch: (d: CommitDraft) => Partial<CommitDraft>) => {
+            setCommitDrafts((prev) => {
+                const cur = prev[repo] ?? EMPTY_COMMIT_DRAFT;
+                return { ...prev, [repo]: { ...cur, ...patch(cur) } };
+            });
+        },
+        [],
+    );
+    // Latest repoPath for async handlers and long-lived listeners.
+    const repoPathRef = useRef(repoPath);
+    useEffect(() => {
+        repoPathRef.current = repoPath;
+    }, [repoPath]);
+    // Edits the message of the repo shown now.
+    const setCommitMessage = useCallback(
+        (value: string | ((prev: string) => string)) => {
+            updateCommitDraft(repoPathRef.current, (d) => ({
+                message: typeof value === "function" ? value(d.message) : value,
+            }));
+        },
+        [updateCommitDraft],
+    );
     const [aiConfig, setAiConfig] = useState<AiConfig>(loadAiConfig);
     const aiEnabled = aiConfig.provider !== "none";
     const aiName = aiProviderName(aiConfig.provider);
@@ -1004,10 +1039,12 @@ export function PendingTab({
         };
         window.addEventListener(AI_USE_COMMIT_MESSAGE_EVENT, handleUseCommitMessage);
         return () => window.removeEventListener(AI_USE_COMMIT_MESSAGE_EVENT, handleUseCommitMessage);
-    }, []);
-    // Last message auto-filled from .git/MERGE_MSG. Remembered so that a
-    // message the user cleared on purpose is not filled in again on refresh.
-    const lastPreparedMessageRef = useRef<string | null>(null);
+    }, [setCommitMessage]);
+    // Last message auto-filled from .git/MERGE_MSG, per repo (like the
+    // drafts). Remembered so that a message the user cleared on purpose is
+    // not filled in again on refresh, nor appended twice after switching
+    // repos and back.
+    const lastPreparedMessageRef = useRef<Map<string, string>>(new Map());
     const [error, setError] = useState<string | null>(null);
     const [previewKey, setPreviewKey] = useState<string | null>(null);
     const [selectedUnstaged, setSelectedUnstaged] = useState<Set<string>>(
@@ -1084,17 +1121,20 @@ export function PendingTab({
             getPreparedCommitMessage(repoPath)
                 .then((prepared) => {
                     if (gen !== fetchGenRef.current) return;
+                    const lastPrepared = lastPreparedMessageRef.current;
                     if (prepared === null) {
-                        lastPreparedMessageRef.current = null;
+                        lastPrepared.delete(repoPath);
                         return;
                     }
-                    if (prepared === lastPreparedMessageRef.current) return;
-                    lastPreparedMessageRef.current = prepared;
+                    if (prepared === lastPrepared.get(repoPath)) return;
+                    lastPrepared.set(repoPath, prepared);
                     // Keep any message the user already typed and append the
                     // prepared one after it (History's Revert warns about this).
-                    setCommitMessage((prev) =>
-                        prev.trim() ? `${prev.trimEnd()}\n\n${prepared}` : prepared,
-                    );
+                    updateCommitDraft(repoPath, (d) => ({
+                        message: d.message.trim()
+                            ? `${d.message.trimEnd()}\n\n${prepared}`
+                            : prepared,
+                    }));
                 })
                 .catch(() => { /* optional convenience; ignore failures */ });
             setError(null);
@@ -1103,7 +1143,7 @@ export function PendingTab({
         } finally {
             if (gen === fetchGenRef.current) setLoading(false);
         }
-    }, [repoPath, onLfsLockCountChange, onConflictCountChange]);
+    }, [repoPath, onLfsLockCountChange, onConflictCountChange, updateCommitDraft]);
 
     useEffect(() => {
         fetchStatus();
@@ -1534,11 +1574,15 @@ export function PendingTab({
     // ── Commit ────────────────────────────────────────────────────────────────
 
     const handleAmendToggle = async (checked: boolean) => {
-        setAmend(checked);
+        const repo = repoPath;
+        updateCommitDraft(repo, () => ({ amend: checked }));
         if (checked && !commitMessage) {
             try {
-                const msg = await getLastCommitMessage(repoPath);
-                setCommitMessage(msg.trim());
+                const msg = await getLastCommitMessage(repo);
+                // Fill only the repo it was read from, and only if still empty.
+                updateCommitDraft(repo, (d) =>
+                    d.message ? {} : { message: msg.trim() },
+                );
             } catch {
                 /* ignore */
             }
@@ -1558,14 +1602,19 @@ export function PendingTab({
         onBusyChange?.(commitRepo, amend ? "Amending..." : "Committing...");
         try {
             await gitCommit(commitRepo, commitMessage, amend);
-            setCommitMessage("");
-            setAmend(false);
+            // Clear the committed repo's draft, not the one shown now.
+            updateCommitDraft(commitRepo, () => ({ message: "", amend: false }));
             // A commit can finish an in-progress revert/merge/cherry-pick, so
             // refresh app-wide state too (this also re-fetches this tab).
-            if (onCommitted) onCommitted();
-            else await fetchStatus();
+            if (onCommitted) onCommitted(commitRepo);
+            else if (repoPathRef.current === commitRepo) await fetchStatus();
         } catch (e) {
-            setError(String(e));
+            // Name the repo when the user has moved to another one meanwhile.
+            setError(
+                repoPathRef.current === commitRepo
+                    ? String(e)
+                    : `Commit failed in ${commitRepo}: ${String(e)}`,
+            );
         } finally {
             committing.delete(commitRepo);
             onBusyChange?.(commitRepo, null);

@@ -259,6 +259,18 @@ function App() {
     updateActiveRepo((t) => ({ refreshKey: t.refreshKey + 1 }));
   }, [updateActiveRepo]);
 
+  // Refreshes a repo by path, active or not: an operation started in one repo
+  // tab may finish after the user switched to another.
+  const handleRefreshRepo = useCallback((repoPath: string) => {
+    setRepoTabs((prev) => {
+      const next = prev.map((t) =>
+        t.repoPath === repoPath ? { ...t, refreshKey: t.refreshKey + 1 } : t
+      );
+      saveStoredTabs(next);
+      return next;
+    });
+  }, []);
+
   const handleSilentRefresh = useCallback(() => {
     setRepoTabs((prev) =>
       prev.map((t) =>
@@ -656,7 +668,7 @@ function App() {
               refreshKey={activeRepo.refreshKey}
               silentRefreshKey={activeRepo.silentRefreshKey}
               headState={headState}
-              onCommitted={handleRefresh}
+              onCommitted={handleRefreshRepo}
               onBusyChange={setRepoBusy}
               onFilePreview={(filename, staged, isUntracked, isConflict) => { setSelectedDiff(null); setPendingFilePreview({ filename, staged, isUntracked, isConflict }); }}
               onLfsLockCountChange={setLfsLockCount}
@@ -680,9 +692,13 @@ function App() {
               }}
             />
           </div>
+          {/* Keyed by repo: when two repos show the same tab, switching repos
+              must not reuse the instance, or an operation still running in the
+              previous repo would write its results and progress into this one. */}
           <Suspense fallback={null}>
             {activeRepo.activeTab === "history" && (
               <HistoryTab
+                key={activeRepo.repoPath}
                 repoPath={activeRepo.repoPath}
                 filePath={selectedFilePath}
                 refreshKey={activeRepo.refreshKey}
@@ -714,6 +730,7 @@ function App() {
             )}
             {activeRepo.activeTab === "branches" && (
               <BranchTab
+                key={activeRepo.repoPath}
                 repoPath={activeRepo.repoPath}
                 refreshKey={activeRepo.refreshKey}
                 silentRefreshKey={activeRepo.silentRefreshKey}
@@ -728,6 +745,7 @@ function App() {
             )}
             {activeRepo.activeTab === "branch-diff" && branchDiffOpen && (
               <BranchDiffTab
+                key={activeRepo.repoPath}
                 repoPath={activeRepo.repoPath}
                 refreshKey={activeRepo.refreshKey}
                 initialBase={branchDiffInitialBase}
@@ -741,6 +759,7 @@ function App() {
             )}
             {activeRepo.activeTab === "remotes" && (
               <RemoteTab
+                key={activeRepo.repoPath}
                 repoPath={activeRepo.repoPath}
                 refreshKey={activeRepo.refreshKey}
                 onRefresh={handleRefresh}
@@ -749,6 +768,7 @@ function App() {
             )}
             {activeRepo.activeTab === "tags" && (
               <TagTab
+                key={activeRepo.repoPath}
                 repoPath={activeRepo.repoPath}
                 refreshKey={activeRepo.refreshKey}
                 onRefresh={handleRefresh}
@@ -756,6 +776,7 @@ function App() {
             )}
             {activeRepo.activeTab === "worktrees" && (
               <WorktreeTab
+                key={activeRepo.repoPath}
                 repoPath={activeRepo.repoPath}
                 refreshKey={activeRepo.refreshKey}
                 onRefresh={handleRefresh}
@@ -769,6 +790,7 @@ function App() {
             )}
             {activeRepo.activeTab === "stash" && (
               <StashTab
+                key={activeRepo.repoPath}
                 repoPath={activeRepo.repoPath}
                 refreshKey={activeRepo.refreshKey}
                 onRefresh={handleRefresh}
