@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { type SelectedDiffInfo, type AiReviewKind, type AiTabState } from "../../lib";
 import { WorkspaceTree } from "./WorkspaceTree";
 import { SidebarQuickDiff, type PendingFilePreview, type BranchFileDiffInfo } from "./SidebarQuickDiff";
@@ -202,6 +202,20 @@ export function LeftSidebar({ repoPath, refreshKey, selectedDiff, pendingFilePre
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  // Scroll the tab bar so the active tab header is fully visible, e.g. a new
+  // AI tab opened past the right edge. Only the bar scrolls, horizontally.
+  const tabBarRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const bar = tabBarRef.current;
+    const tab = bar?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!bar || !tab) return;
+    // The bar is `relative`, so offsetLeft is within its scrolled content.
+    const left = tab.offsetLeft;
+    const right = left + tab.offsetWidth;
+    if (left < bar.scrollLeft) bar.scrollLeft = left;
+    else if (right > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = right - bar.clientWidth;
+  }, [visibleTab]);
+
   const handleTabChange = (tab: LeftTab) => {
     setActiveTab(tab);
     if (!tab.startsWith("ai:")) localStorage.setItem("sidebar_tab", tab);
@@ -213,7 +227,7 @@ export function LeftSidebar({ repoPath, refreshKey, selectedDiff, pendingFilePre
       <div className="flex-1 flex flex-col overflow-hidden border-r border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900">
 
         {/* ── Tab bar ── */}
-        <div className="shrink-0 flex overflow-x-auto overflow-y-hidden border-b border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800">
+        <div ref={tabBarRef} className="relative shrink-0 flex overflow-x-auto overflow-y-hidden border-b border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800">
           {([
             { id: "workspace", label: "Workspace" },
             { id: "quickdiff", label: "Quick Diff" },
@@ -226,6 +240,7 @@ export function LeftSidebar({ repoPath, refreshKey, selectedDiff, pendingFilePre
           ] as { id: LeftTab; label: string; title?: string; ai?: AiTabState }[]).map((tab) => (
             <div
               key={tab.id}
+              data-active={visibleTab === tab.id}
               onClick={() => handleTabChange(tab.id)}
               // Middle-click closes AI tabs. preventDefault on mousedown stops
               // the browser's middle-button autoscroll.
