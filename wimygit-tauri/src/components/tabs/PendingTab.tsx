@@ -1570,9 +1570,9 @@ export function PendingTab({
                 aiConfig,
                 controller.signal,
             );
-            report({ ...base, status: "done", candidates, respondedModel });
+            report({ ...base, status: "done", candidates, respondedModel, finishedAt: Date.now() });
         } catch (e) {
-            report({ ...base, status: "error", error: String(e) });
+            report({ ...base, status: "error", error: String(e), finishedAt: Date.now() });
         }
     };
 
@@ -1688,9 +1688,9 @@ export function PendingTab({
                 aiConfig,
                 controller.signal,
             );
-            report({ ...base, status: "done", result, respondedModel });
+            report({ ...base, status: "done", result, respondedModel, finishedAt: Date.now() });
         } catch (e) {
-            report({ ...base, status: "error", error: String(e) });
+            report({ ...base, status: "error", error: String(e), finishedAt: Date.now() });
         }
     };
 

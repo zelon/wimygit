@@ -46,6 +46,8 @@ interface AiTabBase {
   status: "loading" | "done" | "error";
   fileCount: number;
   at: number;
+  /** When the request finished (done or error); unset while loading. */
+  finishedAt?: number;
   /** Display name of the AI provider that handled the request, e.g. "Claude". */
   providerName: string;
   /** Model the request was sent to, e.g. "gemini-flash-latest". */
