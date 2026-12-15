@@ -45,14 +45,42 @@ if (-not (Test-Path $exeFilename)) {
 
 # using wingetcreate.exe, update version
 Write-Host Starting wingetcreate.exe...
+$tokenArgs = if ($token) { @("--token", $token) } else { @() }
+$outDir = "winget-manifests"
+Remove-Item $outDir -Recurse -Force -ErrorAction SilentlyContinue
+.\wingetcreate.exe update --urls $newDownloadUrl --version $newVersion --out $outDir @tokenArgs $packageIdentifier
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "wingetcreate update failed (exit code $LASTEXITCODE)"
+    exit 1
+}
+
+# RelativeFilePath must match PortableCommandAlias exactly, including case.
+# (e.g. WimyGitN.exe vs wimygitn breaks portable install: "Hash not found for hardlink target")
+$installerManifest = Get-ChildItem $outDir -Recurse -Filter "$packageIdentifier.installer.yaml" | Select-Object -First 1
+if (-not $installerManifest) {
+    Write-Error "Installer manifest not found in $outDir"
+    exit 1
+}
+# Read and write as UTF-8 without BOM explicitly; Windows PowerShell 5.1 defaults to ANSI.
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+$content = [System.IO.File]::ReadAllText($installerManifest.FullName, $utf8NoBom)
+$aliasMatch = [regex]::Match($content, 'PortableCommandAlias:\s*[''"]?([^\s''"]+)[''"]?')
+if (-not $aliasMatch.Success) {
+    Write-Error "PortableCommandAlias not found in $($installerManifest.Name)"
+    exit 1
+}
+# Strip a trailing .exe so the replacement below does not produce "xxx.exe.exe"
+$alias = $aliasMatch.Groups[1].Value -replace '\.exe$', ''
+$content = $content -replace 'RelativeFilePath:\s*\S+', "RelativeFilePath: $alias.exe"
+[System.IO.File]::WriteAllText($installerManifest.FullName, $content, $utf8NoBom)
+Write-Host $content
+
 if ($method -eq "submit") {
-    if ($token) {
-        .\wingetcreate.exe update --submit --token $token --urls $newDownloadUrl --version $newVersion $packageIdentifier
-    } else {
-        .\wingetcreate.exe update --submit --urls $newDownloadUrl --version $newVersion $packageIdentifier
+    .\wingetcreate.exe submit @tokenArgs $installerManifest.DirectoryName
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "wingetcreate submit failed (exit code $LASTEXITCODE)"
+        exit 1
     }
-} else {
-    .\wingetcreate.exe update --urls $newDownloadUrl --version $newVersion $packageIdentifier
 }
 
 if ($method -eq "dry-run") {
