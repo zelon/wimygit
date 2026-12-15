@@ -3,7 +3,7 @@ import { open, message } from "@tauri-apps/plugin-dialog";
 import { exists } from "@tauri-apps/plugin-fs";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { APP_NAME, AI_USE_COMMIT_MESSAGE_EVENT } from "./constants";
-import { Header, TabBar, RepoTabBar, GitLogPanel, LeftSidebar, RepoStateBanner } from "./components/layout";
+import { Header, TabBar, RepoTabBar, GitLogPanel, LeftSidebar, RepoStateBanner, BusyOverlay } from "./components/layout";
 import type { PendingFilePreview, BranchFileDiffInfo } from "./components/layout/SidebarQuickDiff";
 import { PendingTab } from "./components/tabs";
 import { MergeEditor } from "./components/shared/MergeEditor";
@@ -228,6 +228,20 @@ function App() {
   const headState = headCurrent?.state ?? null;
   const repoState = headCurrent?.repoState ?? null;
 
+  // Long-running git operations (e.g. commit) per repo. While one runs, that
+  // repo's area is covered by BusyOverlay; other repo tabs stay usable.
+  const [busyByRepo, setBusyByRepo] = useState<Record<string, { label: string; at: number }>>({});
+  const setRepoBusy = useCallback((repoPath: string, label: string | null) => {
+    setBusyByRepo((prev) => {
+      const next = { ...prev };
+      if (label === null) delete next[repoPath];
+      else next[repoPath] = { label, at: Date.now() };
+      return next;
+    });
+  }, []);
+  const activeBusy = activeRepo ? busyByRepo[activeRepo.repoPath] ?? null : null;
+  const isActiveBusy = activeBusy !== null;
+
   const updateActiveRepo = useCallback(
     (updater: (tab: RepoTabState) => Partial<RepoTabState>) => {
       setRepoTabs((prev) => {
@@ -286,12 +300,15 @@ function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "F5") {
         e.preventDefault();
+        // Refreshing mid-operation would race with it; the operation
+        // refreshes by itself when it finishes.
+        if (isActiveBusy) return;
         handleRefresh();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleRefresh]);
+  }, [handleRefresh, isActiveBusy]);
 
   const handleTabChange = useCallback(
     (tabId: string) => {
@@ -550,6 +567,8 @@ function App() {
         </div>
       )}
 
+      {/* Per-repo area: covered by BusyOverlay while an operation runs */}
+      <div className="flex-1 flex flex-col overflow-hidden relative">
       {/* Per-repo header */}
       <Header
         repoPath={activeRepo.repoPath}
@@ -638,6 +657,7 @@ function App() {
               silentRefreshKey={activeRepo.silentRefreshKey}
               headState={headState}
               onCommitted={handleRefresh}
+              onBusyChange={setRepoBusy}
               onFilePreview={(filename, staged, isUntracked, isConflict) => { setSelectedDiff(null); setPendingFilePreview({ filename, staged, isUntracked, isConflict }); }}
               onLfsLockCountChange={setLfsLockCount}
               onOpenMergeEditor={setActiveMergeFile}
@@ -770,6 +790,10 @@ function App() {
             </Suspense>
           )}
         </main>
+      </div>
+      {activeBusy && (
+        <BusyOverlay key={activeRepo.repoPath} label={activeBusy.label} at={activeBusy.at} />
+      )}
       </div>
 
       <GitLogPanel />

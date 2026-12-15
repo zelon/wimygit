@@ -5,4 +5,5 @@ export { GitLogPanel } from "./GitLogPanel";
 export { LeftSidebar } from "./LeftSidebar";
 export { HamburgerMenu } from "./HamburgerMenu";
 export { RepoStateBanner } from "./RepoStateBanner";
+export { BusyOverlay } from "./BusyOverlay";
 // TimeLapsePanel is lazy-loaded directly in App.tsx for code splitting

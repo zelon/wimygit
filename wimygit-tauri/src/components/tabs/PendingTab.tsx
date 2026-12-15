@@ -64,6 +64,9 @@ interface PendingTabProps {
     /** Called after a successful commit so app-wide state (e.g. the
      *  revert/merge banner, history) can refresh. */
     onCommitted?: () => void;
+    // Marks a long-running operation on a repo (label) or its end (null),
+    // so the app can cover that repo while it runs.
+    onBusyChange?: (repoPath: string, label: string | null) => void;
     onFilePreview?: (
         filename: string,
         staged: boolean,
@@ -934,6 +937,7 @@ export function PendingTab({
     silentRefreshKey,
     headState,
     onCommitted,
+    onBusyChange,
     onFilePreview,
     onLfsLockCountChange,
     onShowInWorkspaceFile,
@@ -1260,6 +1264,9 @@ export function PendingTab({
 
     // Ctrl+R: 선택된 unstaged 파일 중 untracked 제외하고 revert
     const ctrlRStateRef = useRef({ selectedUnstaged, status, repoPath });
+    // Repos with a commit in flight. A ref (not state) so a second click
+    // that lands before the next render is still rejected.
+    const committingRef = useRef<Set<string>>(new Set());
     ctrlRStateRef.current = { selectedUnstaged, status, repoPath };
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
@@ -1271,6 +1278,8 @@ export function PendingTab({
                     status: st,
                     repoPath: rp,
                 } = ctrlRStateRef.current;
+                // Never discard while a commit is running on this repo.
+                if (committingRef.current.has(rp)) return;
                 if (sel.size === 0) return;
                 const untrackedNames = new Set(
                     (st?.untracked ?? []).map((f) => f.filename),
@@ -1541,8 +1550,14 @@ export function PendingTab({
             setError("Commit message is required");
             return;
         }
+        const committing = committingRef.current;
+        if (committing.has(repoPath)) return;
+        // Capture the repo: the user may switch repo tabs while this runs.
+        const commitRepo = repoPath;
+        committing.add(commitRepo);
+        onBusyChange?.(commitRepo, amend ? "Amending..." : "Committing...");
         try {
-            await gitCommit(repoPath, commitMessage, amend);
+            await gitCommit(commitRepo, commitMessage, amend);
             setCommitMessage("");
             setAmend(false);
             // A commit can finish an in-progress revert/merge/cherry-pick, so
@@ -1551,6 +1566,9 @@ export function PendingTab({
             else await fetchStatus();
         } catch (e) {
             setError(String(e));
+        } finally {
+            committing.delete(commitRepo);
+            onBusyChange?.(commitRepo, null);
         }
     };
 
