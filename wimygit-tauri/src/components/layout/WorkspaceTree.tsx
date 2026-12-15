@@ -132,7 +132,6 @@ export function WorkspaceTree({ repoPath, refreshKey, onFileSelect, onRefresh, s
   useEffect(() => {
     if (selectPath && rootLoadedRef.current) {
       // Run the action (it fetches + sets state internally) in response to the prop change.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       expandToPath(selectPath.path);
     }
   }, [selectPath, expandToPath]);

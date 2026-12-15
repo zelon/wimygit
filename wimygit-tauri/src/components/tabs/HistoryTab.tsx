@@ -175,7 +175,7 @@ function ContextMenu({ x, y, commit, repoPath, localOnlyBranches, staleBranches,
   // offers Abort meanwhile.
   const revert = async () => {
     onClose();
-    let parents: string[] = [];
+    let parents: string[];
     try { parents = await getCommitParents(repoPath, commit.hash); }
     catch { parents = commit.parents ?? []; }
     const isMerge = parents.length > 1;

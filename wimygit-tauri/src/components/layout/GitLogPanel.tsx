@@ -191,7 +191,6 @@ function GitLogCtxMenu({ x, y, onCopy, hasCopy, onClear, onClose }: {
       let newLeft = x;
       if (y + rect.height > window.innerHeight) newTop = window.innerHeight - rect.height - 4;
       if (x + rect.width > window.innerWidth) newLeft = window.innerWidth - rect.width - 4;
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- measuring the DOM then adjusting is the point of useLayoutEffect
       if (newTop !== y || newLeft !== x) setPos({ top: newTop, left: newLeft });
     }
   }, [x, y]);

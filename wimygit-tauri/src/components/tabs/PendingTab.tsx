@@ -250,7 +250,6 @@ function UnstagedCtxMenu({
             if (x + rect.width > window.innerWidth)
                 newLeft = window.innerWidth - rect.width - 4;
             if (newTop !== y || newLeft !== x)
-                // eslint-disable-next-line react-hooks/set-state-in-effect -- measuring the DOM then adjusting is the point of useLayoutEffect
                 setPos({ top: newTop, left: newLeft });
         }
     }, [x, y]);
@@ -604,7 +603,6 @@ function ConflictCtxMenu({
             if (x + rect.width > window.innerWidth)
                 newLeft = window.innerWidth - rect.width - 4;
             if (newTop !== y || newLeft !== x)
-                // eslint-disable-next-line react-hooks/set-state-in-effect -- measuring the DOM then adjusting is the point of useLayoutEffect
                 setPos({ top: newTop, left: newLeft });
         }
     }, [x, y]);
@@ -755,7 +753,6 @@ function StagedCtxMenu({
             if (x + rect.width > window.innerWidth)
                 newLeft = window.innerWidth - rect.width - 4;
             if (newTop !== y || newLeft !== x)
-                // eslint-disable-next-line react-hooks/set-state-in-effect -- measuring the DOM then adjusting is the point of useLayoutEffect
                 setPos({ top: newTop, left: newLeft });
         }
     }, [x, y]);
@@ -1323,7 +1320,11 @@ export function PendingTab({
     // Repos with a commit in flight. A ref (not state) so a second click
     // that lands before the next render is still rejected.
     const committingRef = useRef<Set<string>>(new Set());
-    ctrlRStateRef.current = { selectedUnstaged, status, repoPath };
+    // Keep the latest values for the keydown listener; assigned after render,
+    // not during it.
+    useEffect(() => {
+        ctrlRStateRef.current = { selectedUnstaged, status, repoPath };
+    }, [selectedUnstaged, status, repoPath]);
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.ctrlKey && e.key === "r") {
