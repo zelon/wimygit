@@ -1,10 +1,11 @@
-import { useState, useEffect } from "react";
-import { getRepoState, runGit } from "../../lib";
+import { useState } from "react";
+import { runGit } from "../../lib";
 import type { RepoState } from "../../lib";
 
 interface RepoStateBannerProps {
   repoPath: string;
-  refreshKey: number;
+  /** Repo state loaded by App; null until loaded or when it could not be read. */
+  repoState: RepoState | null;
   onRefresh: () => void;
   conflictCount?: number;
 }
@@ -36,14 +37,8 @@ const STATE_CONFIG: Record<string, { label: string; color: string }> = {
   },
 };
 
-export function RepoStateBanner({ repoPath, refreshKey, onRefresh, conflictCount = 0 }: RepoStateBannerProps) {
-  const [repoState, setRepoState] = useState<RepoState | null>(null);
+export function RepoStateBanner({ repoPath, repoState, onRefresh, conflictCount = 0 }: RepoStateBannerProps) {
   const [running, setRunning] = useState(false);
-
-  useEffect(() => {
-    if (!repoPath) return;
-    getRepoState(repoPath).then(setRepoState).catch(() => setRepoState(null));
-  }, [repoPath, refreshKey]);
 
   if (!repoState || repoState.state === "normal") return null;
 

@@ -46,21 +46,32 @@ export async function getRepoState(cwd: string): Promise<RepoState> {
 
 /** Where HEAD is: on a branch, detached, or detached because a rebase is in progress. */
 export type HeadState =
-  | { kind: "branch" }
+  | { kind: "branch"; name: string }
   | { kind: "detached" }
   | { kind: "rebasing"; detail: string | null };
 
-export async function getHeadState(cwd: string): Promise<HeadState> {
+/**
+ * HEAD state together with the repo state it was derived from, so callers
+ * that need both (e.g. the rebase/merge banner) do not query git twice.
+ * `repoState` is null when it could not be read.
+ */
+export async function getHeadAndRepoState(
+  cwd: string,
+): Promise<{ head: HeadState; repoState: RepoState | null }> {
   const [branch, repoState] = await Promise.all([
     getCurrentBranch(cwd),
     getRepoState(cwd).catch(() => null),
   ]);
+  return { head: toHeadState(branch, repoState), repoState };
+}
+
+function toHeadState(branch: string, repoState: RepoState | null): HeadState {
   // HEAD is detached during a rebase; report the rebase instead of a bare detached HEAD.
   if (repoState?.state === "rebase" || repoState?.state === "rebase-interactive") {
     return { kind: "rebasing", detail: repoState.detail };
   }
   // `git branch --show-current` prints nothing when HEAD is detached.
-  return branch === "" ? { kind: "detached" } : { kind: "branch" };
+  return branch === "" ? { kind: "detached" } : { kind: "branch", name: branch };
 }
 
 export async function isGitRepository(path: string): Promise<boolean> {

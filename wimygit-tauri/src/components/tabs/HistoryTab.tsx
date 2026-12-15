@@ -10,7 +10,6 @@ import {
   getLocalOnlyBranches,
   getStaleBranches,
   getRemotes,
-  getHeadState,
   runGit,
   type HeadState,
   type CommitInfo,
@@ -27,6 +26,8 @@ interface HistoryTabProps {
   filePath?: string | null;
   refreshKey: number;
   silentRefreshKey?: number;
+  /** HEAD of the repo, loaded by App; null until loaded. */
+  headState: HeadState | null;
   onRefresh: () => void;
   onFileSelect?: (info: SelectedDiffInfo) => void;
   onClearPath?: () => void;
@@ -468,7 +469,7 @@ function FileContextMenu({ x, y, absolutePath, onClose, onShowInWorkspace, onSho
 
 const PAGE_SIZE = 100;
 
-export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, onRefresh, onFileSelect, onClearPath, onShowInWorkspace, onShowInWorkspaceFile, onShowInHistoryFile, onOpenCompare, onShowPending }: HistoryTabProps) {
+export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, headState, onRefresh, onFileSelect, onClearPath, onShowInWorkspace, onShowInWorkspaceFile, onShowInHistoryFile, onOpenCompare, onShowPending }: HistoryTabProps) {
   const [commits, setCommits] = useState<CommitInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -493,7 +494,6 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, o
   const [allBranches, setAllBranches] = useState(true);
   const [staleBranches, setStaleBranches] = useState<Set<string>>(new Set());
   const [localOnlyBranches, setLocalOnlyBranches] = useState<Set<string>>(new Set());
-  const [headState, setHeadState] = useState<HeadState>({ kind: "branch" });
 
   // ── load history ──────────────────────────────────────────────────────────
 
@@ -557,15 +557,6 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, o
       .catch(() => { if (!cancelled) setLocalOnlyBranches(new Set()); });
     return () => { cancelled = true; };
   }, [repoPath, refreshKey]);
-
-  useEffect(() => {
-    if (!repoPath) return;
-    let cancelled = false;
-    getHeadState(repoPath)
-      .then((s) => { if (!cancelled) setHeadState(s); })
-      .catch(() => { if (!cancelled) setHeadState({ kind: "branch" }); });
-    return () => { cancelled = true; };
-  }, [repoPath, refreshKey, silentRefreshKey]);
 
   // ── select commit → load files + parents ─────────────────────────────────
 
@@ -763,7 +754,7 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, o
                 {refs.map((r, i) => {
                   if (r.kind === "detached") {
                     // HEAD is also detached during a rebase; show the rebase instead.
-                    const rebasing = headState.kind === "rebasing";
+                    const rebasing = headState?.kind === "rebasing";
                     return (
                       <span
                         key={i}

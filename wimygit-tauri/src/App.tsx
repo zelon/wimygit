@@ -31,6 +31,9 @@ import {
   getGitStatus,
   getLfsLocalLocks,
   lfsUnlockFile,
+  getHeadAndRepoState,
+  type HeadState,
+  type RepoState,
   type PluginInfo,
   type SelectedDiffInfo,
   type LfsLock,
@@ -201,6 +204,29 @@ function App() {
   }, []);
 
   const activeRepo = repoTabs.find((t) => t.id === activeRepoId) ?? null;
+
+  // HEAD and repo state (rebase/merge/...) of the active repo, loaded once per
+  // refresh and shared by the header, the state banner and the tabs so git is
+  // queried only once. Keyed by repoPath so a result from a previously active
+  // repo is never shown.
+  const [head, setHead] = useState<{ repoPath: string; state: HeadState; repoState: RepoState | null } | null>(null);
+  const headRepoPath = activeRepo?.repoPath ?? "";
+  // Not reloaded on silent refresh: that only follows auto fetch, which
+  // updates remote-tracking refs and never moves HEAD or the repo state.
+  const headRefreshKey = activeRepo?.refreshKey ?? 0;
+  useEffect(() => {
+    if (!headRepoPath) return;
+    let cancelled = false;
+    getHeadAndRepoState(headRepoPath)
+      .then(({ head: state, repoState }) => {
+        if (!cancelled) setHead({ repoPath: headRepoPath, state, repoState });
+      })
+      .catch(console.error);
+    return () => { cancelled = true; };
+  }, [headRepoPath, headRefreshKey]);
+  const headCurrent = head && head.repoPath === headRepoPath ? head : null;
+  const headState = headCurrent?.state ?? null;
+  const repoState = headCurrent?.repoState ?? null;
 
   const updateActiveRepo = useCallback(
     (updater: (tab: RepoTabState) => Partial<RepoTabState>) => {
@@ -528,6 +554,7 @@ function App() {
       <Header
         repoPath={activeRepo.repoPath}
         refreshKey={activeRepo.refreshKey}
+        headState={headState}
         onRefresh={handleRefresh}
         onPushSuccess={() => handleAfterPush(activeRepo.repoPath)}
         plugins={plugins}
@@ -566,7 +593,7 @@ function App() {
         <main style={{ minWidth: 200 }} className="flex-1 flex flex-col overflow-hidden bg-white dark:bg-gray-900 relative">
           <RepoStateBanner
             repoPath={activeRepo.repoPath}
-            refreshKey={activeRepo.refreshKey}
+            repoState={repoState}
             onRefresh={handleRefresh}
             conflictCount={conflictCount}
           />
@@ -609,6 +636,7 @@ function App() {
               repoPath={activeRepo.repoPath}
               refreshKey={activeRepo.refreshKey}
               silentRefreshKey={activeRepo.silentRefreshKey}
+              headState={headState}
               onCommitted={handleRefresh}
               onFilePreview={(filename, staged, isUntracked, isConflict) => { setSelectedDiff(null); setPendingFilePreview({ filename, staged, isUntracked, isConflict }); }}
               onLfsLockCountChange={setLfsLockCount}
@@ -639,6 +667,7 @@ function App() {
                 filePath={selectedFilePath}
                 refreshKey={activeRepo.refreshKey}
                 silentRefreshKey={activeRepo.silentRefreshKey}
+                headState={headState}
                 onRefresh={handleRefresh}
                 onFileSelect={setSelectedDiff}
                 onClearPath={() => setSelectedFilePath(null)}

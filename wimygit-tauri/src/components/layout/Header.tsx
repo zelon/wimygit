@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
-  getCurrentBranch,
   getRepositoryRoot,
   getGitAuthor,
   gitFetchAll,
@@ -13,6 +12,7 @@ import {
   toGitHubWebUrl,
   openExternalUrl,
   type PluginInfo,
+  type HeadState,
 } from "../../lib";
 import { PluginButtons } from "./PluginButtons";
 import { useAutoFetch, type AutoFetchSettings } from "../../hooks/useAutoFetch";
@@ -21,6 +21,8 @@ import { AutoFetchIndicator } from "../shared/AutoFetchIndicator";
 interface HeaderProps {
   repoPath: string;
   refreshKey: number;
+  /** HEAD of the repo, loaded by App; null until loaded. */
+  headState: HeadState | null;
   onRefresh: () => void;
   onPushSuccess?: () => void;
   plugins?: PluginInfo[];
@@ -226,8 +228,8 @@ function Sep() {
 
 // ─── Header ───────────────────────────────────────────────────────────────────
 
-export function Header({ repoPath, refreshKey, onRefresh, onPushSuccess, plugins = [], selectedFilePath, onTimeLapse, autoFetchSettings, onAutoFetchSettingsChange, onSilentRefresh }: HeaderProps) {
-  const [currentBranch, setCurrentBranch] = useState<string>("");
+export function Header({ repoPath, refreshKey, headState, onRefresh, onPushSuccess, plugins = [], selectedFilePath, onTimeLapse, autoFetchSettings, onAutoFetchSettingsChange, onSilentRefresh }: HeaderProps) {
+  const currentBranch = headState?.kind === "branch" ? headState.name : "";
   const [repoName, setRepoName] = useState<string>("");
   const [author, setAuthor] = useState<{ name: string; email: string } | null>(null);
   const [busy, setBusy] = useState<BusyKey | null>(null);
@@ -235,11 +237,6 @@ export function Header({ repoPath, refreshKey, onRefresh, onPushSuccess, plugins
   // Keyed by repoPath so a link from a previously opened repo is never shown.
   const [githubLink, setGithubLink] = useState<{ repoPath: string; url: string | null } | null>(null);
   const githubUrl = githubLink?.repoPath === repoPath ? githubLink.url : null;
-
-  useEffect(() => {
-    if (!repoPath) return;
-    getCurrentBranch(repoPath).then(setCurrentBranch).catch(console.error);
-  }, [repoPath, refreshKey]);
 
   useEffect(() => {
     if (!repoPath) return;

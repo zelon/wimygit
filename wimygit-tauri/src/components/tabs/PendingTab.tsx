@@ -44,7 +44,7 @@ import {
     aiIsConfigured,
 } from "../../lib";
 import { SyncStatusBar } from "./SyncStatusBar";
-import { getSyncStatus, getHeadState, type SyncStatus, type HeadState } from "../../lib";
+import { getSyncStatus, type SyncStatus, type HeadState } from "../../lib";
 import {
     AI_SETTINGS_CHANGED_EVENT,
     AI_USE_COMMIT_MESSAGE_EVENT,
@@ -57,6 +57,8 @@ interface PendingTabProps {
     repoPath: string;
     refreshKey: number;
     silentRefreshKey?: number;
+    /** HEAD of the repo, loaded by App; null until loaded. */
+    headState: HeadState | null;
     /** Called after a successful commit so app-wide state (e.g. the
      *  revert/merge banner, history) can refresh. */
     onCommitted?: () => void;
@@ -928,6 +930,7 @@ export function PendingTab({
     repoPath,
     refreshKey,
     silentRefreshKey,
+    headState,
     onCommitted,
     onFilePreview,
     onLfsLockCountChange,
@@ -941,7 +944,6 @@ export function PendingTab({
     const [status, setStatus] = useState<GitStatus | null>(null);
     const [mergeInfo, setMergeInfo] = useState<MergeInfo | null>(null);
     const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
-    const [headState, setHeadState] = useState<HeadState>({ kind: "branch" });
     const [loading, setLoading] = useState(true);
     const [commitMessage, setCommitMessage] = useState("");
     const [amend, setAmend] = useState(false);
@@ -1109,15 +1111,6 @@ export function PendingTab({
             fetchGenRef.current++;
         };
     }, [fetchStatus, refreshKey]);
-
-    useEffect(() => {
-        if (!repoPath) return;
-        let cancelled = false;
-        getHeadState(repoPath)
-            .then((s) => { if (!cancelled) setHeadState(s); })
-            .catch(() => { if (!cancelled) setHeadState({ kind: "branch" }); });
-        return () => { cancelled = true; };
-    }, [repoPath, refreshKey, silentRefreshKey]);
 
     const silentFetchGenRef = useRef(0);
 
@@ -1723,12 +1716,12 @@ export function PendingTab({
     return (
         <div className="flex flex-col h-full overflow-hidden">
             {/* ── Detached HEAD warning / rebase notice ── */}
-            {headState.kind === "detached" && (
+            {headState?.kind === "detached" && (
                 <div className="shrink-0 px-3 py-1.5 text-xs font-medium bg-orange-400 text-orange-950 border-b border-orange-500">
                     You are currently working on a detached HEAD.
                 </div>
             )}
-            {headState.kind === "rebasing" && (
+            {headState?.kind === "rebasing" && (
                 <div className="shrink-0 px-3 py-1.5 text-xs font-medium bg-violet-300 text-violet-950 border-b border-violet-400">
                     {headState.detail ?? "Rebasing"}
                 </div>
