@@ -562,7 +562,12 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, h
 
   // ── select commit → load files + parents ─────────────────────────────────
 
+  // Ignores a slower load of a previously selected commit, now that a quick
+  // right-click can change the selection right after a click.
+  const selectGenRef = useRef(0);
+
   const handleSelectCommit = useCallback(async (commit: CommitInfo) => {
+    const gen = ++selectGenRef.current;
     setSelectedCommit(commit);
     setSelectedFile(null);
     setCommitFiles([]);
@@ -573,6 +578,7 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, h
         getCommitFiles(repoPath, commit.hash),
         getCommitParents(repoPath, commit.hash),
       ]);
+      if (gen !== selectGenRef.current) return;
       setCommitFiles(files);
       setParents(parentHashes);
 
@@ -594,7 +600,7 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, h
         }
       }
     } finally {
-      setFilesLoading(false);
+      if (gen === selectGenRef.current) setFilesLoading(false);
     }
   }, [repoPath, filePath, onFileSelect]);
 
@@ -734,7 +740,16 @@ export function HistoryTab({ repoPath, filePath, refreshKey, silentRefreshKey, h
                 if (e.ctrlKey) { handleCtrlClickCommit(commit.hash); }
                 else { handleSelectCommit(commit); }
               }}
-              onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, commit }); }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                // Like Windows lists: right-clicking moves the selection to
+                // the row, so the menu's target is the row shown as selected.
+                // Right-clicking inside a multi-selection keeps it, so the
+                // menu can act on all selected rows (e.g. Compare).
+                const inMultiSelection = selectedForCompare.length >= 2 && isSelectedForCompare;
+                if (!inMultiSelection && !isSelected) handleSelectCommit(commit);
+                setContextMenu({ x: e.clientX, y: e.clientY, commit });
+              }}
               className={`flex items-center gap-2 px-2 cursor-pointer border-b border-gray-100 dark:border-gray-800 select-none ${
                 isSelectedForCompare
                   ? "ring-2 ring-inset ring-blue-400 dark:ring-blue-500 " + (isSelected ? "bg-blue-50 dark:bg-blue-900/30" : "bg-blue-50/40 dark:bg-blue-900/10")
