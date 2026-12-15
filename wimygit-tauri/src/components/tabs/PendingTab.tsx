@@ -880,7 +880,7 @@ interface SectionHeaderProps {
     icon?: string;
     iconClass?: string;
     extra?: React.ReactNode;
-    aiReview?: { onClick: () => void; disabled: boolean; title: string };
+    aiReview?: { onClick: () => void; disabled: boolean; title: string; label: string };
 }
 
 function SectionHeader({
@@ -907,7 +907,7 @@ function SectionHeader({
                     title={aiReview.title}
                     className="text-xs text-purple-600 dark:text-purple-400 hover:underline disabled:opacity-40 disabled:no-underline shrink-0 mr-3"
                 >
-                    ✦ AI Review
+                    ✦ {aiReview.label}
                 </button>
             )}
             {action && (
@@ -948,6 +948,8 @@ export function PendingTab({
     const [aiConfig, setAiConfig] = useState<AiConfig>(loadAiConfig);
     const aiEnabled = aiConfig.provider !== "none";
     const aiName = aiProviderName(aiConfig.provider);
+    // Name the provider on AI buttons once it is ready to use, e.g. " by Gemini".
+    const aiBy = aiIsConfigured(aiConfig) ? ` by ${aiName}` : "";
 
     // Keep aiConfig in sync when the Settings modal saves while this tab
     // stays mounted (same-tab localStorage writes don't emit "storage").
@@ -1787,7 +1789,7 @@ export function PendingTab({
                                 className="px-2 py-1 text-xs border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 whitespace-nowrap flex items-center gap-1"
                             >
                                 <span>✦</span>
-                                <span>AI commit message</span>
+                                <span>AI commit message{aiBy}</span>
                             </button>
                         )}
                         <button
@@ -1818,6 +1820,7 @@ export function PendingTab({
                                   onClick: () => handleAiReview("staged"),
                                   disabled: stagedFiles.length === 0,
                                   title: aiReviewTitle("staged"),
+                                  label: `AI Review${aiBy}`,
                               }
                             : undefined
                     }
@@ -2013,6 +2016,7 @@ export function PendingTab({
                                       onClick: () => handleAiReview("unstaged"),
                                       disabled: unstagedFiles.length === 0,
                                       title: aiReviewTitle("unstaged"),
+                                      label: `AI Review${aiBy}`,
                                   }
                                 : undefined
                         }
