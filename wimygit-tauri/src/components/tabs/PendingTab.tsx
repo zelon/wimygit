@@ -1250,35 +1250,51 @@ export function PendingTab({
         }
     };
 
-    const handleStage = async (files: string[]) => {
+    // Runs a git operation on the shown repo under the repo overlay, then
+    // refreshes this tab. `op` may return a message to show afterwards.
+    // If the user switched repos meanwhile, the tab is not refreshed (it
+    // shows another repo now; switching back refreshes the original).
+    const runRepoOp = async (
+        label: string,
+        op: (repo: string) => Promise<string | void>,
+    ) => {
+        const repo = repoPath;
+        onBusyChange?.(repo, label);
         try {
-            await gitStage(repoPath, files);
-            await fetchStatus();
-        } catch (e) {
-            setError(String(e));
+            let message: string | null = null;
+            try {
+                message = (await op(repo)) || null;
+            } catch (e) {
+                message = String(e);
+            }
+            if (repoPathRef.current === repo) {
+                // fetchStatus clears the error, so show the message after it.
+                await fetchStatus();
+                if (message) setError(message);
+            } else if (message) {
+                setError(`${repo}: ${message}`);
+            }
+        } finally {
+            onBusyChange?.(repo, null);
         }
     };
+
+    const handleStage = (files: string[]) =>
+        runRepoOp("Staging...", async (repo) => {
+            await gitStage(repo, files);
+        });
 
     const handleStageSelected = async () => {
         if (selectedUnstaged.size === 0) return;
         const files = [...selectedUnstaged];
         setSelectedUnstaged(new Set());
-        try {
-            await gitStage(repoPath, files);
-            await fetchStatus();
-        } catch (e) {
-            setError(String(e));
-        }
+        await handleStage(files);
     };
 
-    const handleUnstage = async (files: string[]) => {
-        try {
-            await gitUnstage(repoPath, files);
-            await fetchStatus();
-        } catch (e) {
-            setError(String(e));
-        }
-    };
+    const handleUnstage = (files: string[]) =>
+        runRepoOp("Unstaging...", async (repo) => {
+            await gitUnstage(repo, files);
+        });
 
     const buildRevertMessage = async (files: string[], rp: string) => {
         const MAX = 20;
@@ -1507,26 +1523,21 @@ export function PendingTab({
         }
     };
 
-    const handleStageAll = async () => {
-        try {
+    const handleStageAll = () =>
+        runRepoOp("Staging...", async (repo) => {
             // Ask git, not the shown status: conflicts may have appeared since
             // the last refresh (e.g. a merge run outside the app).
-            const unmerged = await getUnmergedPaths(repoPath);
+            const unmerged = await getUnmergedPaths(repo);
             if (unmerged.size === 0) {
                 // One `git add -A`, which also avoids the command-line length
                 // limit that a long file list can hit on Windows.
-                await gitStageAll(repoPath);
-                await fetchStatus();
+                await gitStageAll(repo);
                 return;
             }
             if ((status?.unmerged.length ?? 0) === 0) {
-                // The shown list predates these conflicts; refresh it rather
-                // than staging files from it.
-                await fetchStatus();
-                setError(
-                    "Conflicts were found, so nothing was staged. The file list has been refreshed; check it and try again.",
-                );
-                return;
+                // The shown list predates these conflicts; it is refreshed
+                // instead of staging files from it.
+                return "Conflicts were found, so nothing was staged. The file list has been refreshed; check it and try again.";
             }
             // `git add -A` would mark conflicted files as resolved, so list
             // the files and leave the conflicted ones out.
@@ -1534,14 +1545,8 @@ export function PendingTab({
                 ...(status?.modified || []).map((f) => f.filename),
                 ...(status?.untracked || []).map((f) => f.filename),
             ].filter((f) => !unmerged.has(f));
-            if (files.length > 0) {
-                await gitStage(repoPath, files);
-                await fetchStatus();
-            }
-        } catch (e) {
-            setError(String(e));
-        }
-    };
+            if (files.length > 0) await gitStage(repo, files);
+        });
 
     const handleUnstageAll = () => {
         const files = (status?.staged || []).map((f) => f.filename);

@@ -31,7 +31,16 @@ interface HeaderProps {
   autoFetchSettings: AutoFetchSettings;
   onAutoFetchSettingsChange: (settings: AutoFetchSettings) => void;
   onSilentRefresh: () => void;
+  // Marks a long-running operation on a repo (label) or its end (null),
+  // so the app can cover that repo while it runs.
+  onBusyChange?: (repoPath: string, label: string | null) => void;
 }
+
+// Operations long enough to cover the repo with BusyOverlay.
+const OVERLAY_LABELS: Partial<Record<BusyKey, string>> = {
+  pull: "Pulling...",
+  push: "Pushing...",
+};
 
 type BusyKey =
   | "refresh"
@@ -228,7 +237,7 @@ function Sep() {
 
 // ─── Header ───────────────────────────────────────────────────────────────────
 
-export function Header({ repoPath, refreshKey, headState, onRefresh, onPushSuccess, plugins = [], selectedFilePath, onTimeLapse, autoFetchSettings, onAutoFetchSettingsChange, onSilentRefresh }: HeaderProps) {
+export function Header({ repoPath, refreshKey, headState, onRefresh, onPushSuccess, plugins = [], selectedFilePath, onTimeLapse, autoFetchSettings, onAutoFetchSettingsChange, onSilentRefresh, onBusyChange }: HeaderProps) {
   const currentBranch = headState?.kind === "branch" ? headState.name : "";
   const [repoName, setRepoName] = useState<string>("");
   const [author, setAuthor] = useState<{ name: string; email: string } | null>(null);
@@ -269,8 +278,11 @@ export function Header({ repoPath, refreshKey, headState, onRefresh, onPushSucce
     fn: () => Promise<unknown>,
     refreshAfter = false,
   ) => {
+    const repo = repoPath;
+    const overlayLabel = OVERLAY_LABELS[key];
     setBusy(key);
     setLastError(null);
+    if (overlayLabel) onBusyChange?.(repo, overlayLabel);
     try {
       await fn();
       if (refreshAfter) onRefresh();
@@ -279,8 +291,9 @@ export function Header({ repoPath, refreshKey, headState, onRefresh, onPushSucce
       setLastError(String(e));
     } finally {
       setBusy(null);
+      if (overlayLabel) onBusyChange?.(repo, null);
     }
-  }, [onRefresh, onPushSuccess]);
+  }, [repoPath, onRefresh, onPushSuccess, onBusyChange]);
 
   const isDisabled = busy !== null;
 

@@ -582,7 +582,10 @@ function App() {
       {/* Per-repo area: covered by BusyOverlay while an operation runs */}
       <div className="flex-1 flex flex-col overflow-hidden relative">
       {/* Per-repo header */}
+      {/* Keyed by repo so one repo's push/pull progress and errors never
+          show in another repo's header. */}
       <Header
+        key={activeRepo.repoPath}
         repoPath={activeRepo.repoPath}
         refreshKey={activeRepo.refreshKey}
         headState={headState}
@@ -594,6 +597,7 @@ function App() {
         autoFetchSettings={autoFetchSettings}
         onAutoFetchSettingsChange={handleAutoFetchSettingsChange}
         onSilentRefresh={handleSilentRefresh}
+        onBusyChange={setRepoBusy}
       />
 
       {/* Body: left sidebar + main content */}
@@ -764,6 +768,7 @@ function App() {
                 refreshKey={activeRepo.refreshKey}
                 onRefresh={handleRefresh}
                 onPushSuccess={() => handleAfterPush(activeRepo.repoPath)}
+                onBusyChange={setRepoBusy}
               />
             )}
             {activeRepo.activeTab === "tags" && (

@@ -18,9 +18,12 @@ interface RemoteTabProps {
   refreshKey: number;
   onRefresh: () => void;
   onPushSuccess?: () => void;
+  // Marks a long-running operation on a repo (label) or its end (null),
+  // so the app can cover that repo while it runs.
+  onBusyChange?: (repoPath: string, label: string | null) => void;
 }
 
-export function RemoteTab({ repoPath, refreshKey, onRefresh, onPushSuccess }: RemoteTabProps) {
+export function RemoteTab({ repoPath, refreshKey, onRefresh, onPushSuccess, onBusyChange }: RemoteTabProps) {
   const [remotes, setRemotes] = useState<RemoteInfo[]>([]);
   const [currentBranch, setCurrentBranch] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -77,26 +80,31 @@ export function RemoteTab({ repoPath, refreshKey, onRefresh, onPushSuccess }: Re
   };
 
   const handlePull = async (remote: string) => {
+    const repo = repoPath;
     setOperating(`pull-${remote}`);
     setError(null);
     setSuccess(null);
+    onBusyChange?.(repo, "Pulling...");
     try {
-      await gitPull(repoPath, remote, currentBranch);
+      await gitPull(repo, remote, currentBranch);
       setSuccess(`Pulled from ${remote}/${currentBranch}`);
       onRefresh();
     } catch (e) {
       setError(String(e));
     } finally {
       setOperating(null);
+      onBusyChange?.(repo, null);
     }
   };
 
   const handlePush = async (remote: string) => {
+    const repo = repoPath;
     setOperating(`push-${remote}`);
     setError(null);
     setSuccess(null);
+    onBusyChange?.(repo, "Pushing...");
     try {
-      await gitPush(repoPath, remote, currentBranch);
+      await gitPush(repo, remote, currentBranch);
       setSuccess(`Pushed to ${remote}/${currentBranch}`);
       onPushSuccess?.();
       onRefresh();
@@ -104,6 +112,7 @@ export function RemoteTab({ repoPath, refreshKey, onRefresh, onPushSuccess }: Re
       setError(String(e));
     } finally {
       setOperating(null);
+      onBusyChange?.(repo, null);
     }
   };
 
