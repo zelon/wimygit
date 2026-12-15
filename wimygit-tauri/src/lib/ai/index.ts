@@ -50,7 +50,7 @@ interface AiTabBase {
   finishedAt?: number;
   /** Display name of the AI provider that handled the request, e.g. "Claude". */
   providerName: string;
-  /** Model the request was sent to, e.g. "gemini-flash-latest". */
+  /** Model the request was sent to, e.g. "gemini-4-hydrogen". */
   modelName: string;
   /** Model the response reports, e.g. "gemini-flash-5.3"; set once done. */
   respondedModel?: string;

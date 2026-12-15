@@ -57,7 +57,7 @@ export const AI_PROVIDERS: {
     name: "Gemini",
     keyLabel: "Google Gemini API Key",
     keyPlaceholder: "AIza...",
-    defaultModel: "gemini-flash-latest",
+    defaultModel: "gemini-4-hydrogen",
   },
   {
     id: "ollama",
