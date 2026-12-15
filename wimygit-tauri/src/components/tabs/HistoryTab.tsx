@@ -382,7 +382,9 @@ function ContextMenu({ x, y, commit, repoPath, localOnlyBranches, staleBranches,
               onMouseEnter={() => setOpenSubmenu(i)}
               onMouseLeave={() => setOpenSubmenu(null)}>
               <MenuButton item={item} active={open}
-                onClick={() => { if (!item.disabled) setOpenSubmenu(open ? null : i); }}
+                // Clicking a submenu parent only opens it, like native context
+                // menus; it must not toggle the submenu hover already opened.
+                onClick={() => { if (!item.disabled) setOpenSubmenu(i); }}
                 trailing="▸" />
               {open && (
                 <div className="absolute left-full top-0 -mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded shadow-lg py-1 min-w-[220px]">
