@@ -7,3 +7,4 @@ export * from "./diff-parser";
 export * from "./git-sync-status";
 export * from "./ai";
 export * from "./github";
+export * from "./easy-mode";

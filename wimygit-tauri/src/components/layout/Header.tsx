@@ -34,6 +34,9 @@ interface HeaderProps {
   // Marks a long-running operation on a repo (label) or its end (null),
   // so the app can cover that repo while it runs.
   onBusyChange?: (repoPath: string, label: string | null) => void;
+  /** Whether this repo is in Easy mode (simplified commit-and-push UI). */
+  easyMode?: boolean;
+  onEasyModeChange?: (on: boolean) => void;
 }
 
 // Operations long enough to cover the repo with BusyOverlay.
@@ -237,7 +240,7 @@ function Sep() {
 
 // ─── Header ───────────────────────────────────────────────────────────────────
 
-export function Header({ repoPath, refreshKey, headState, onRefresh, onPushSuccess, plugins = [], selectedFilePath, onTimeLapse, autoFetchSettings, onAutoFetchSettingsChange, onSilentRefresh, onBusyChange }: HeaderProps) {
+export function Header({ repoPath, refreshKey, headState, onRefresh, onPushSuccess, plugins = [], selectedFilePath, onTimeLapse, autoFetchSettings, onAutoFetchSettingsChange, onSilentRefresh, onBusyChange, easyMode = false, onEasyModeChange }: HeaderProps) {
   const currentBranch = headState?.kind === "branch" ? headState.name : "";
   const [repoName, setRepoName] = useState<string>("");
   const [author, setAuthor] = useState<{ name: string; email: string } | null>(null);
@@ -350,6 +353,23 @@ export function Header({ repoPath, refreshKey, headState, onRefresh, onPushSucce
             <span>👤</span>
             <span>{author.name || author.email}</span>
           </span>
+        )}
+        {onEasyModeChange && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={easyMode}
+            onClick={() => onEasyModeChange(!easyMode)}
+            title={easyMode
+              ? "Easy mode: pick files and Easy Commit to commit and push in one step. Click to switch to Normal mode."
+              : "Switch this repository to Easy mode"}
+            className={`ml-auto flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium ${easyMode ? "text-green-700 dark:text-green-400" : "text-gray-600 dark:text-gray-400"} hover:bg-gray-200 dark:hover:bg-gray-700`}
+          >
+            <span className={`inline-flex w-7 h-4 rounded-full p-0.5 transition-colors ${easyMode ? "bg-green-600 justify-end" : "bg-gray-400 dark:bg-gray-600 justify-start"}`}>
+              <span className="w-3 h-3 rounded-full bg-white" />
+            </span>
+            Easy mode
+          </button>
         )}
       </div>
 

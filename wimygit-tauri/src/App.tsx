@@ -32,6 +32,9 @@ import {
   getLfsLocalLocks,
   lfsUnlockFile,
   getHeadAndRepoState,
+  loadEasyModeMap,
+  saveEasyModeMap,
+  type EasyModeMap,
   type HeadState,
   type RepoState,
   type PluginInfo,
@@ -133,6 +136,17 @@ function App() {
   const [showPluginModal, setShowPluginModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [autoFetchSettings, setAutoFetchSettings] = useState<AutoFetchSettings>(loadAutoFetchSettings);
+  // Easy mode is a per-repo setting, keyed by repo path.
+  const [easyModeMap, setEasyModeMap] = useState<EasyModeMap>(loadEasyModeMap);
+  const handleEasyModeChange = useCallback((repoPath: string, on: boolean) => {
+    setEasyModeMap((prev) => {
+      const next = { ...prev };
+      if (on) next[repoPath] = true;
+      else delete next[repoPath];
+      saveEasyModeMap(next);
+      return next;
+    });
+  }, []);
   const [lfsUnlockConfirm, setLfsUnlockConfirm] = useState<{
     repoPath: string;
     locks: LfsLock[];
@@ -598,6 +612,8 @@ function App() {
         onAutoFetchSettingsChange={handleAutoFetchSettingsChange}
         onSilentRefresh={handleSilentRefresh}
         onBusyChange={setRepoBusy}
+        easyMode={!!easyModeMap[activeRepo.repoPath]}
+        onEasyModeChange={(on) => handleEasyModeChange(activeRepo.repoPath, on)}
       />
 
       {/* Body: left sidebar + main content */}
@@ -673,6 +689,8 @@ function App() {
               silentRefreshKey={activeRepo.silentRefreshKey}
               headState={headState}
               onCommitted={handleRefreshRepo}
+              easyMode={!!easyModeMap[activeRepo.repoPath]}
+              onPushed={handleAfterPush}
               onBusyChange={setRepoBusy}
               onFilePreview={(filename, staged, isUntracked, isConflict) => { setSelectedDiff(null); setPendingFilePreview({ filename, staged, isUntracked, isConflict }); }}
               onLfsLockCountChange={setLfsLockCount}

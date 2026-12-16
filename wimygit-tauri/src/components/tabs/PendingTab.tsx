@@ -26,6 +26,8 @@ import {
     type MergeInfo,
     getLfsLocks,
     getLfsLockableExtensions,
+    easyCommit,
+    EASY_COMMIT_STEP_LABELS,
     lfsUnlockFile,
     readTextFile,
     writeTextFile,
@@ -88,6 +90,11 @@ interface PendingTabProps {
     onAiTabChange?: (tab: AiTabState) => void;
     /** Opens the Settings modal (e.g. when no AI API key is set). */
     onOpenSettings?: () => void;
+    /** Easy mode: hides staging and replaces Commit with Easy Commit
+     *  (commit the selected files and push in one step). */
+    easyMode?: boolean;
+    /** Called after Easy Commit pushed, with the repo it pushed. */
+    onPushed?: (repoPath: string) => void;
 }
 
 // A file can differ on both sides (e.g. "AM": added in the index, then
@@ -950,6 +957,8 @@ export function PendingTab({
     onConflictCountChange,
     onAiTabChange,
     onOpenSettings,
+    easyMode = false,
+    onPushed,
 }: PendingTabProps) {
     const [status, setStatus] = useState<GitStatus | null>(null);
     const [mergeInfo, setMergeInfo] = useState<MergeInfo | null>(null);
@@ -1627,6 +1636,74 @@ export function PendingTab({
         }
     };
 
+    // Easy mode: commits only the selected unstaged files and pushes them.
+    // On any problem a popup explains it and the repo is left as it was.
+    const handleEasyCommit = async () => {
+        if (!commitMessage.trim()) {
+            setError("Commit message is required");
+            return;
+        }
+        if (selectedUnstaged.size === 0) {
+            setError("Select the files to commit");
+            return;
+        }
+        const committing = committingRef.current;
+        if (committing.has(repoPath)) return;
+        const commitRepo = repoPath;
+        const files = [...selectedUnstaged];
+        const untracked = new Set(
+            (status?.untracked ?? []).map((f) => f.filename),
+        );
+        const localChanges = [
+            ...(status?.staged ?? []),
+            ...(status?.modified ?? []),
+            ...(status?.untracked ?? []),
+        ].map((f) => f.filename);
+        committing.add(commitRepo);
+        onBusyChange?.(commitRepo, "Easy Commit...");
+        let result;
+        try {
+            result = await easyCommit({
+                cwd: commitRepo,
+                files,
+                untracked,
+                message: commitMessage,
+                localChanges,
+                checkLfsLocks: hasLfsLockable,
+                onStep: (step) =>
+                    onBusyChange?.(commitRepo, EASY_COMMIT_STEP_LABELS[step]),
+            });
+        } catch (e) {
+            result = {
+                status: "failed" as const,
+                title: "Easy Commit failed",
+                message: String(e),
+            };
+        } finally {
+            committing.delete(commitRepo);
+            onBusyChange?.(commitRepo, null);
+        }
+        if (result.status === "ok") {
+            updateCommitDraft(commitRepo, () => ({ message: "", amend: false }));
+            if (repoPathRef.current === commitRepo) {
+                setSelectedUnstaged(new Set());
+            }
+            if (onCommitted) onCommitted(commitRepo);
+            else if (repoPathRef.current === commitRepo) await fetchStatus();
+            onPushed?.(commitRepo);
+            return;
+        }
+        if (repoPathRef.current === commitRepo) await fetchStatus();
+        const body =
+            result.status === "blocked" && result.files?.length
+                ? `${result.message}\n\n${result.files.join("\n")}`
+                : result.message;
+        await tauriMessage(body, {
+            title: result.title,
+            kind: result.status === "blocked" ? "warning" : "error",
+        });
+    };
+
     // Opens an "AI Commit Message" sidebar tab with a few candidates; picking
     // one there sends AI_USE_COMMIT_MESSAGE_EVENT back to this tab.
     const handleAiCommitMessage = async () => {
@@ -1859,7 +1936,10 @@ export function PendingTab({
                     className="w-full px-2 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-850 resize-none focus:outline-none focus:ring-1 focus:ring-blue-500 dark:text-gray-200"
                 />
                 <div className="flex items-center justify-between gap-2">
-                    <label className="flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-400 cursor-pointer select-none">
+                    {easyMode ? (
+                        <span />
+                    ) : (
+                        <label className="flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-400 cursor-pointer select-none">
                         <input
                             type="checkbox"
                             tabIndex={-1}
@@ -1871,6 +1951,7 @@ export function PendingTab({
                         />
                         Amend Commit
                     </label>
+                    )}
                     <div className="flex items-center gap-1.5">
                         {aiEnabled && (
                             <button
@@ -1888,7 +1969,23 @@ export function PendingTab({
                                 <span>AI commit message{aiBy}</span>
                             </button>
                         )}
-                        <button
+                        {easyMode ? (
+                            <button
+                                onClick={handleEasyCommit}
+                                disabled={
+                                    selectedUnstaged.size === 0 ||
+                                    !commitMessage.trim()
+                                }
+                                title="Fetch, commit the selected files and push"
+                                className="min-w-[8rem] px-3 py-1 text-xs font-medium text-white bg-green-600 rounded hover:bg-green-700 disabled:opacity-40 whitespace-nowrap"
+                            >
+                                Easy Commit
+                                {selectedUnstaged.size > 0
+                                    ? ` (${selectedUnstaged.size})`
+                                    : ""}
+                            </button>
+                        ) : (
+                            <button
                             onClick={handleCommit}
                             disabled={
                                 (stagedFiles.length === 0 && !amend) ||
@@ -1898,10 +1995,14 @@ export function PendingTab({
                         >
                             {amend ? "Amend" : "Commit"}
                         </button>
+                        )}
                     </div>
                 </div>
             </div>
 
+            {/* Easy mode hides staging: no staged list, no stage bar. */}
+            {!easyMode && (
+            <>
             {/* ── Staged files ── */}
             <div
                 className="flex flex-col border-b border-gray-200 dark:border-gray-700 overflow-hidden"
@@ -2015,6 +2116,9 @@ export function PendingTab({
                         : ""}
                 </button>
             </div>
+
+            </>
+            )}
 
             {/* ── Unstaged files + Locked files ── */}
             <div className="flex-1 flex flex-col overflow-hidden">
@@ -2176,7 +2280,8 @@ export function PendingTab({
                                             }
                                             actions={
                                                 <>
-                                                    <button
+                                                    {!easyMode && (
+<button
                                                         onClick={() =>
                                                             handleStage([
                                                                 file.filename,
@@ -2187,6 +2292,7 @@ export function PendingTab({
                                                     >
                                                         +
                                                     </button>
+)}
                                                     {file.unstaged_status !==
                                                         "Untracked" && (
                                                         <button
