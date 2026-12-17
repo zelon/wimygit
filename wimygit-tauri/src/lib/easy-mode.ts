@@ -36,33 +36,35 @@ export function saveEasyModeMap(map: EasyModeMap): void {
 
 // ─── Easy Commit ──────────────────────────────────────────────────────────────
 //
-// Commits only the selected files and pushes them, in one step:
-//   0. pre-checks (upstream, selected files locked by someone else)
-//   1. git fetch
-//   2. conflict check: files changed upstream since the merge base must not
-//      overlap any local change, or bringing them in would clash
-//   3. git merge --ff-only @{u} when behind (safe after step 2)
-//   4. git add (new files) + git commit -- <selected>
-//   5. git push; on failure the commit is undone (reset --soft) and the
-//      selected files are unstaged, so the repo looks as it did before.
-// Anything staged beforehand that was not selected is left alone.
+// Commits only the selected files and, when the branch has an upstream,
+// pushes them, in one go. The work is shown as steps:
+//   fetch  - git fetch, then a conflict check (files changed upstream since
+//            the merge base must not overlap any local change), then
+//            git merge --ff-only @{u} (or a rebase) when behind
+//   stage  - git add of the selected new (untracked) files
+//   commit - git commit -- <selected>
+//   push   - git push; on failure the commit is undone (reset --soft) and
+//            the selected files are unstaged, so the repo looks as before.
+// Without an upstream only stage and commit run. Pre-checks (message, files,
+// LFS locks) run before the first step. Anything staged beforehand that was
+// not selected is left alone.
 
-export type EasyCommitStep = "check" | "fetch" | "update" | "commit" | "push";
+export type EasyCommitStep = "fetch" | "stage" | "commit" | "push";
 
-export const EASY_COMMIT_STEP_LABELS: Record<EasyCommitStep, string> = {
-  check: "Checking...",
-  fetch: "Fetching...",
-  update: "Getting latest...",
-  commit: "Committing...",
-  push: "Pushing...",
+/** Text of each step while it runs, and once it is done or failed. */
+export const EASY_COMMIT_STEP_TEXT: Record<EasyCommitStep, { running: string; name: string }> = {
+  fetch: { running: "Fetching...", name: "Fetch" },
+  stage: { running: "Staging...", name: "Stage" },
+  commit: { running: "Committing...", name: "Commit" },
+  push: { running: "Pushing...", name: "Push" },
 };
 
 export type EasyCommitResult =
-  | { status: "ok"; pushedFiles: string[] }
-  /** Stopped before anything changed. */
-  | { status: "blocked"; title: string; message: string; files?: string[] }
-  /** Failed after the commit; the commit was undone. */
-  | { status: "failed"; title: string; message: string };
+  | { status: "ok"; pushed: boolean; pushedFiles: string[] }
+  /** Stopped before anything changed. `step` is unset for pre-checks. */
+  | { status: "blocked"; step?: EasyCommitStep; title: string; message: string; files?: string[] }
+  /** Failed during stage, commit or push; the changes were undone. */
+  | { status: "failed"; step: EasyCommitStep; title: string; message: string };
 
 export interface EasyCommitOptions {
   cwd: string;
@@ -75,13 +77,24 @@ export interface EasyCommitOptions {
   localChanges: string[];
   /** Whether the repo has LFS lockable files, so locks are worth checking. */
   checkLfsLocks: boolean;
-  onStep?: (step: EasyCommitStep) => void;
+  /** Called with the steps that will run, before the first one starts
+   *  (again if the whole run is retried). */
+  onPlan?: (steps: EasyCommitStep[]) => void;
+  /** Called when a step starts; `detail` replaces its running text
+   *  (e.g. "Getting latest..." within the fetch step). */
+  onStep?: (step: EasyCommitStep, detail?: string) => void;
 }
 
 const PUSH_REJECTED = /\[rejected\]|non-fast-forward|fetch first|\(stale info\)/i;
 
 function gitError(stderr: string, stdout: string, fallback: string): string {
   return (stderr || stdout).trim() || fallback;
+}
+
+/** Whether the current branch tracks a remote branch (Easy Commit pushes). */
+export async function hasUpstream(cwd: string): Promise<boolean> {
+  const r = await runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd);
+  return r.exit_code === 0 && r.stdout.trim() !== "";
 }
 
 export async function easyCommit(opts: EasyCommitOptions): Promise<EasyCommitResult> {
@@ -92,7 +105,8 @@ export async function easyCommit(opts: EasyCommitOptions): Promise<EasyCommitRes
     if (second.status === "failed" && second.title === RETRY_MARKER) {
       return {
         status: "failed",
-        title: "Push was rejected",
+        step: "push",
+        title: "Push failed: rejected",
         message:
           "Someone else pushed at the same time. Your commit was undone and your files are unchanged. Please try again.",
       };
@@ -105,25 +119,16 @@ export async function easyCommit(opts: EasyCommitOptions): Promise<EasyCommitRes
 const RETRY_MARKER = "__retry__";
 
 async function easyCommitOnce(opts: EasyCommitOptions): Promise<EasyCommitResult> {
-  const { cwd, files, untracked, message, localChanges, checkLfsLocks, onStep } = opts;
+  const { cwd, files, untracked, message, localChanges, checkLfsLocks, onPlan, onStep } = opts;
 
-  // ── 0. Pre-checks ──
-  onStep?.("check");
+  // ── Pre-checks ──
   if (files.length === 0) {
-    return { status: "blocked", title: "No files selected", message: "Select the files to commit." };
+    return { status: "blocked", title: "No files selected", message: "Check the files to commit." };
   }
   if (!message.trim()) {
     return { status: "blocked", title: "No commit message", message: "Enter a commit message." };
   }
-  const upstream = await runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd);
-  if (upstream.exit_code !== 0 || !upstream.stdout.trim()) {
-    return {
-      status: "blocked",
-      title: "No upstream branch",
-      message:
-        "This branch is not connected to a remote branch, so Easy Commit cannot push it. Switch to Normal mode to set it up.",
-    };
-  }
+  const push = await hasUpstream(cwd);
   if (checkLfsLocks) {
     try {
       const [all, mine] = await Promise.all([getLfsLocks(cwd), getLfsLocalLocks(cwd)]);
@@ -144,65 +149,71 @@ async function easyCommitOnce(opts: EasyCommitOptions): Promise<EasyCommitResult
       // LFS unavailable: skip the lock check, the server enforces locks on push.
     }
   }
+  onPlan?.(push ? ["fetch", "stage", "commit", "push"] : ["stage", "commit"]);
 
-  // ── 1. Fetch ──
-  onStep?.("fetch");
-  const fetch = await runGit(["fetch"], cwd);
-  if (fetch.exit_code !== 0) {
-    return {
-      status: "blocked",
-      title: "Fetch failed",
-      message: gitError(fetch.stderr, fetch.stdout, "git fetch failed"),
-    };
-  }
-
-  // ── 2. Conflict check ──
-  const upstreamChanged = await runGit(
-    ["-c", "core.quotePath=false", "diff", "--name-only", "HEAD...@{u}"],
-    cwd,
-  );
-  if (upstreamChanged.exit_code !== 0) {
-    return {
-      status: "blocked",
-      title: "Conflict check failed",
-      message: gitError(upstreamChanged.stderr, upstreamChanged.stdout, "git diff failed"),
-    };
-  }
-  const changedUpstream = new Set(upstreamChanged.stdout.split("\n").map((s) => s.trim()).filter(Boolean));
-  const overlap = [...new Set(localChanges)].filter((f) => changedUpstream.has(f));
-  if (overlap.length > 0) {
-    return {
-      status: "blocked",
-      title: "Someone else changed the same files",
-      message:
-        "These files have newer versions on the server. Nothing was committed.",
-      files: overlap,
-    };
-  }
-
-  // ── 3. Bring in upstream changes (none overlap local changes) ──
-  const behind = await runGit(["rev-list", "--count", "HEAD..@{u}"], cwd);
-  if (behind.exit_code === 0 && parseInt(behind.stdout.trim(), 10) > 0) {
-    onStep?.("update");
-    const ahead = await runGit(["rev-list", "--count", "@{u}..HEAD"], cwd);
-    const isAhead = ahead.exit_code === 0 && parseInt(ahead.stdout.trim(), 10) > 0;
-    // Local unpushed commits (made in Normal mode) need a rebase; otherwise
-    // a fast-forward, which never touches the changed files.
-    const update = isAhead
-      ? await runGit(["rebase", "--autostash", "@{u}"], cwd)
-      : await runGit(["merge", "--ff-only", "@{u}"], cwd);
-    if (update.exit_code !== 0) {
-      if (isAhead) await runGit(["rebase", "--abort"], cwd);
+  if (push) {
+    // ── Fetch: fetch, conflict check, bring in upstream changes ──
+    onStep?.("fetch");
+    const fetch = await runGit(["fetch"], cwd);
+    if (fetch.exit_code !== 0) {
       return {
         status: "blocked",
-        title: "Could not get the latest changes",
-        message: gitError(update.stderr, update.stdout, "Update failed") + "\n\nNothing was committed.",
+        step: "fetch",
+        title: "Fetch failed",
+        message: gitError(fetch.stderr, fetch.stdout, "git fetch failed"),
       };
+    }
+
+    onStep?.("fetch", "Checking for conflicts...");
+    const upstreamChanged = await runGit(
+      ["-c", "core.quotePath=false", "diff", "--name-only", "HEAD...@{u}"],
+      cwd,
+    );
+    if (upstreamChanged.exit_code !== 0) {
+      return {
+        status: "blocked",
+        step: "fetch",
+        title: "Fetch failed: conflict check",
+        message: gitError(upstreamChanged.stderr, upstreamChanged.stdout, "git diff failed"),
+      };
+    }
+    const changedUpstream = new Set(upstreamChanged.stdout.split("\n").map((s) => s.trim()).filter(Boolean));
+    const overlap = [...new Set(localChanges)].filter((f) => changedUpstream.has(f));
+    if (overlap.length > 0) {
+      return {
+        status: "blocked",
+        step: "fetch",
+        title: "Fetch stopped: someone else changed the same files",
+        message:
+          "These files have newer versions on the server. Nothing was committed.",
+        files: overlap,
+      };
+    }
+
+    const behind = await runGit(["rev-list", "--count", "HEAD..@{u}"], cwd);
+    if (behind.exit_code === 0 && parseInt(behind.stdout.trim(), 10) > 0) {
+      onStep?.("fetch", "Getting latest...");
+      const ahead = await runGit(["rev-list", "--count", "@{u}..HEAD"], cwd);
+      const isAhead = ahead.exit_code === 0 && parseInt(ahead.stdout.trim(), 10) > 0;
+      // Local unpushed commits (made in Normal mode) need a rebase; otherwise
+      // a fast-forward, which never touches the changed files.
+      const update = isAhead
+        ? await runGit(["rebase", "--autostash", "@{u}"], cwd)
+        : await runGit(["merge", "--ff-only", "@{u}"], cwd);
+      if (update.exit_code !== 0) {
+        if (isAhead) await runGit(["rebase", "--abort"], cwd);
+        return {
+          status: "blocked",
+          step: "fetch",
+          title: "Fetch stopped: could not get the latest changes",
+          message: gitError(update.stderr, update.stdout, "Update failed") + "\n\nNothing was committed.",
+        };
+      }
     }
   }
 
-  // ── 4. Commit the selected files only ──
-  onStep?.("commit");
+  // ── Stage the selected new files (tracked files are committed by path) ──
+  onStep?.("stage");
   const newFiles = files.filter((f) => untracked.has(f));
   if (newFiles.length > 0) {
     const add = await runGit(["add", "--", ...newFiles], cwd);
@@ -210,31 +221,37 @@ async function easyCommitOnce(opts: EasyCommitOptions): Promise<EasyCommitResult
       await runGit(["reset", "-q", "--", ...newFiles], cwd);
       return {
         status: "failed",
-        title: "Commit failed",
+        step: "stage",
+        title: "Stage failed",
         message: gitError(add.stderr, add.stdout, "git add failed"),
       };
     }
   }
+
+  // ── Commit the selected files only ──
+  onStep?.("commit");
   const commit = await runGit(["commit", "-m", message, "--", ...files], cwd);
   if (commit.exit_code !== 0) {
     await runGit(["reset", "-q", "--", ...files], cwd);
     return {
       status: "failed",
+      step: "commit",
       title: "Commit failed",
       message: gitError(commit.stderr, commit.stdout, "git commit failed"),
     };
   }
+  if (!push) return { status: "ok", pushed: false, pushedFiles: [] };
   const head = (await runGit(["rev-parse", "HEAD"], cwd)).stdout.trim();
 
-  // ── 5. Push ──
+  // ── Push ──
   onStep?.("push");
-  const push = await runGit(["push"], cwd);
-  if (push.exit_code === 0) return { status: "ok", pushedFiles: files };
+  const pushResult = await runGit(["push"], cwd);
+  if (pushResult.exit_code === 0) return { status: "ok", pushed: true, pushedFiles: files };
 
   // The push may have reached the server even though it reported an error.
   await runGit(["fetch"], cwd);
   const onServer = await runGit(["merge-base", "--is-ancestor", head, "@{u}"], cwd);
-  if (onServer.exit_code === 0) return { status: "ok", pushedFiles: files };
+  if (onServer.exit_code === 0) return { status: "ok", pushed: true, pushedFiles: files };
 
   // Undo our commit, but only if HEAD is still the commit we made.
   const nowHead = (await runGit(["rev-parse", "HEAD"], cwd)).stdout.trim();
@@ -246,12 +263,13 @@ async function easyCommitOnce(opts: EasyCommitOptions): Promise<EasyCommitResult
       undone = true;
     }
   }
-  const pushErr = gitError(push.stderr, push.stdout, "git push failed");
+  const pushErr = gitError(pushResult.stderr, pushResult.stdout, "git push failed");
   if (undone && PUSH_REJECTED.test(pushErr)) {
-    return { status: "failed", title: RETRY_MARKER, message: pushErr };
+    return { status: "failed", step: "push", title: RETRY_MARKER, message: pushErr };
   }
   return {
     status: "failed",
+    step: "push",
     title: "Push failed",
     message: undone
       ? `${pushErr}\n\nYour commit was undone and your files are unchanged.`

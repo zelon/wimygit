@@ -19,6 +19,11 @@ const COMMIT_DIFF_LIMIT = 30_000;
 const REVIEW_DIFF_LIMIT = 100_000;
 const REVIEW_FILE_LIST_LIMIT = 500;
 
+/** Max diff chars a commit message request sends to the configured provider. */
+export function aiCommitDiffLimit(config: AiConfig): number {
+  return aiDiffLimit(config.provider, COMMIT_DIFF_LIMIT);
+}
+
 /** Max diff chars a review sends to the configured provider. */
 export function aiReviewDiffLimit(config: AiConfig): number {
   return aiDiffLimit(config.provider, REVIEW_DIFF_LIMIT);
@@ -69,6 +74,8 @@ export interface AiReviewState extends AiTabBase {
 
 export interface AiCommitState extends AiTabBase {
   type: "commit";
+  /** Which changes the message describes: staged, or selected (Easy mode). */
+  source: "staged" | "selected";
   candidates?: string[];
 }
 

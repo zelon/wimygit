@@ -32,7 +32,7 @@ function aiTabLabel(tab: AiTabState): string {
 
 function aiTabTitle(tab: AiTabState): string {
   const time = new Date(tab.at).toLocaleTimeString();
-  const what = tab.type === "review" ? `AI review of ${tab.kind} changes` : "AI commit messages for staged changes";
+  const what = tab.type === "review" ? `AI review of ${tab.kind} changes` : `AI commit messages for ${tab.source} changes`;
   let state: string;
   if (tab.status === "loading") state = tab.type === "review" ? "reviewing…" : "generating…";
   else if (tab.status === "error") state = "failed";

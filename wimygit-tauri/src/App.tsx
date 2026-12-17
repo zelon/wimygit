@@ -3,7 +3,7 @@ import { open, message } from "@tauri-apps/plugin-dialog";
 import { exists } from "@tauri-apps/plugin-fs";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { APP_NAME, AI_USE_COMMIT_MESSAGE_EVENT } from "./constants";
-import { Header, TabBar, RepoTabBar, GitLogPanel, LeftSidebar, RepoStateBanner, BusyOverlay } from "./components/layout";
+import { Header, TabBar, RepoTabBar, GitLogPanel, LeftSidebar, RepoStateBanner, BusyOverlay, type BusyStep } from "./components/layout";
 import type { PendingFilePreview, BranchFileDiffInfo } from "./components/layout/SidebarQuickDiff";
 import { PendingTab } from "./components/tabs";
 import { MergeEditor } from "./components/shared/MergeEditor";
@@ -138,7 +138,32 @@ function App() {
   const [autoFetchSettings, setAutoFetchSettings] = useState<AutoFetchSettings>(loadAutoFetchSettings);
   // Easy mode is a per-repo setting, keyed by repo path.
   const [easyModeMap, setEasyModeMap] = useState<EasyModeMap>(loadEasyModeMap);
-  const handleEasyModeChange = useCallback((repoPath: string, on: boolean) => {
+  const handleEasyModeChange = useCallback(async (repoPath: string, on: boolean) => {
+    // Easy mode has no staging, so it cannot be entered while files are
+    // staged. Leaving Easy mode is always allowed.
+    if (on) {
+      let staged: string[];
+      try {
+        staged = (await getGitStatus(repoPath)).staged.map((f) => f.filename);
+      } catch (e) {
+        await message(`Could not check the repository status.\n\n${String(e)}`, {
+          title: "Cannot enter Easy mode",
+          kind: "error",
+        });
+        return;
+      }
+      if (staged.length > 0) {
+        const MAX_LISTED = 10;
+        const listed = staged.slice(0, MAX_LISTED).join("\n");
+        const more = staged.length > MAX_LISTED ? `\n... and ${staged.length - MAX_LISTED} more` : "";
+        const count = staged.length === 1 ? "There is 1 staged file." : `There are ${staged.length} staged files.`;
+        await message(
+          `${count} Easy mode cannot be entered while files are staged.\n\nCommit or unstage them in Normal mode first.\n\n${listed}${more}`,
+          { title: "Cannot enter Easy mode", kind: "warning" },
+        );
+        return;
+      }
+    }
     setEasyModeMap((prev) => {
       const next = { ...prev };
       if (on) next[repoPath] = true;
@@ -244,12 +269,19 @@ function App() {
 
   // Long-running git operations (e.g. commit) per repo. While one runs, that
   // repo's area is covered by BusyOverlay; other repo tabs stay usable.
-  const [busyByRepo, setBusyByRepo] = useState<Record<string, { label: string; at: number }>>({});
-  const setRepoBusy = useCallback((repoPath: string, label: string | null) => {
+  // A multi-step operation (Easy Commit) also passes `steps`; its updates
+  // keep the start time, so the elapsed time covers the whole operation.
+  const [busyByRepo, setBusyByRepo] = useState<
+    Record<string, { label: string; at: number; steps?: BusyStep[] }>
+  >({});
+  const setRepoBusy = useCallback((repoPath: string, label: string | null, steps?: BusyStep[]) => {
     setBusyByRepo((prev) => {
       const next = { ...prev };
       if (label === null) delete next[repoPath];
-      else next[repoPath] = { label, at: Date.now() };
+      else {
+        const at = steps && prev[repoPath]?.steps ? prev[repoPath].at : Date.now();
+        next[repoPath] = { label, at, steps };
+      }
       return next;
     });
   }, []);
@@ -837,7 +869,8 @@ function App() {
         </main>
       </div>
       {activeBusy && (
-        <BusyOverlay key={activeRepo.repoPath} label={activeBusy.label} at={activeBusy.at} />
+        // Prefixed key: the Header above is a sibling keyed by the bare path.
+        <BusyOverlay key={`busy:${activeRepo.repoPath}`} label={activeBusy.label} at={activeBusy.at} steps={activeBusy.steps} />
       )}
       </div>
 

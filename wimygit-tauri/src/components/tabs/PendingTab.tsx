@@ -27,7 +27,9 @@ import {
     getLfsLocks,
     getLfsLockableExtensions,
     easyCommit,
-    EASY_COMMIT_STEP_LABELS,
+    EASY_COMMIT_STEP_TEXT,
+    type EasyCommitStep,
+    type EasyCommitResult,
     lfsUnlockFile,
     readTextFile,
     writeTextFile,
@@ -38,6 +40,7 @@ import {
     pickCommitExamples,
     COMMIT_EXAMPLE_COUNT,
     generateAiReview,
+    aiCommitDiffLimit,
     aiReviewDiffLimit,
     type AiReviewKind,
     type AiTabState,
@@ -48,6 +51,7 @@ import {
     aiIsConfigured,
 } from "../../lib";
 import { SyncStatusBar } from "./SyncStatusBar";
+import type { BusyStep } from "../layout/BusyOverlay";
 import { getSyncStatus, type SyncStatus, type HeadState } from "../../lib";
 import {
     AI_SETTINGS_CHANGED_EVENT,
@@ -75,7 +79,12 @@ interface PendingTabProps {
     onCommitted?: (repoPath: string) => void;
     // Marks a long-running operation on a repo (label) or its end (null),
     // so the app can cover that repo while it runs.
-    onBusyChange?: (repoPath: string, label: string | null) => void;
+    /** `steps` lists the steps of a multi-step operation (Easy Commit). */
+    onBusyChange?: (
+        repoPath: string,
+        label: string | null,
+        steps?: BusyStep[],
+    ) => void;
     onFilePreview?: (
         filename: string,
         staged: boolean,
@@ -204,13 +213,20 @@ interface UnstagedCtxMenuProps {
     x: number;
     y: number;
     repoPath: string;
+    /** Files that multi-file items act on: the selected files when the
+     *  right-clicked row is selected, otherwise just that row. */
     files: string[];
-    hasUntracked: boolean;
+    /** The right-clicked file; single-file items always act on it. */
+    clicked: string;
+    clickedUntracked: boolean;
+    /** Whether every file in `files` is new (untracked). */
+    allUntracked: boolean;
     hasUnmerged: boolean;
     isLocked: boolean;
     isModified: boolean;
     onClose: () => void;
-    onStage: (files: string[]) => void;
+    /** Omitted in Easy mode, which has no staging. */
+    onStage?: (files: string[]) => void;
     onRevert: (files: string[]) => void;
     onRefresh: () => void;
     onDiff: (filename: string) => void;
@@ -226,7 +242,9 @@ function UnstagedCtxMenu({
     y,
     repoPath,
     files,
-    hasUntracked,
+    clicked,
+    clickedUntracked,
+    allUntracked,
     hasUnmerged,
     isLocked,
     isModified,
@@ -262,20 +280,21 @@ function UnstagedCtxMenu({
     }, [x, y]);
 
     const isSingle = files.length === 1;
-    const firstFile = files[0];
+    const firstFile = clicked;
+    // Multi-file items name how many selected files they act on.
+    const countLabel = (verb: string) =>
+        isSingle ? verb : `${verb} ${files.length} selected files`;
 
     // .gitignore에 추가할 폴더 경로 후보 목록 계산
-    const folderCandidates = isSingle
-        ? firstFile
-              .split("/")
-              .slice(0, -1)
-              .reduce<string[]>((acc, part) => {
-                  acc.push(
-                      acc.length > 0 ? `${acc[acc.length - 1]}/${part}` : part,
-                  );
-                  return acc;
-              }, [])
-        : [];
+    const folderCandidates = firstFile
+        .split("/")
+        .slice(0, -1)
+        .reduce<string[]>((acc, part) => {
+            acc.push(
+                acc.length > 0 ? `${acc[acc.length - 1]}/${part}` : part,
+            );
+            return acc;
+        }, []);
 
     const [showGitignoreSub, setShowGitignoreSub] = useState(false);
 
@@ -331,7 +350,7 @@ function UnstagedCtxMenu({
                 className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded shadow-lg py-1 text-sm min-w-[200px]"
             >
                 {/* Resolve / MergeTool — unmerged 파일, Stage 보다 먼저 표시 */}
-                {hasUnmerged && isSingle && (
+                {hasUnmerged && (
                     <>
                         {onResolveMerge && (
                             <button
@@ -363,20 +382,20 @@ function UnstagedCtxMenu({
                 )}
 
                 {/* Stage */}
-                <button
-                    className={btnClass}
-                    onClick={() => {
-                        onStage(files);
-                        onClose();
-                    }}
-                >
-                    <span>
-                        Stage{!isSingle ? ` (${files.length} files)` : ""}
-                    </span>
-                </button>
+                {onStage && (
+                    <button
+                        className={btnClass}
+                        onClick={() => {
+                            onStage(files);
+                            onClose();
+                        }}
+                    >
+                        <span>{countLabel("Stage")}</span>
+                    </button>
+                )}
 
-                {/* Diff — 단일 파일, untracked 아닌 경우만 */}
-                {isSingle && !hasUntracked && (
+                {/* Diff — the right-clicked file, unless it is new */}
+                {!clickedUntracked && (
                     <button
                         className={btnClass}
                         onClick={() => {
@@ -389,8 +408,8 @@ function UnstagedCtxMenu({
                     </button>
                 )}
 
-                {/* Revert — untracked 아닌 경우만 */}
-                {!hasUntracked && (
+                {/* Revert — skips new files, so hidden when all are new */}
+                {!allUntracked && (
                     <button
                         className={dangerClass}
                         onClick={() => {
@@ -398,9 +417,7 @@ function UnstagedCtxMenu({
                             onClose();
                         }}
                     >
-                        <span>
-                            Revert{!isSingle ? ` (${files.length} files)` : ""}
-                        </span>
+                        <span>{countLabel("Revert")}</span>
                         <span className={kbdClass}>Ctrl+R</span>
                     </button>
                 )}
@@ -419,8 +436,8 @@ function UnstagedCtxMenu({
                     <span className={kbdClass}>F5</span>
                 </button>
 
-                {/* Open Explorer — 단일 파일만 */}
-                {isSingle && (
+                {/* Open Explorer — the right-clicked file */}
+                {(
                     <button
                         className={btnClass}
                         onClick={async () => {
@@ -445,8 +462,8 @@ function UnstagedCtxMenu({
                     </button>
                 )}
 
-                {/* Show in workspace — 단일 파일만 */}
-                {isSingle && onShowInWorkspaceFile && (
+                {/* Show in workspace — the right-clicked file */}
+                {onShowInWorkspaceFile && (
                     <button
                         className={btnClass}
                         onClick={() => {
@@ -462,8 +479,8 @@ function UnstagedCtxMenu({
                     </button>
                 )}
 
-                {/* Show in History — 단일 파일만 */}
-                {isSingle && onShowInHistoryFile && (
+                {/* Show in History — the right-clicked file */}
+                {onShowInHistoryFile && (
                     <button
                         className={btnClass}
                         onClick={() => {
@@ -490,13 +507,14 @@ function UnstagedCtxMenu({
                     }}
                 >
                     <span>
-                        Delete Local File
-                        {!isSingle ? ` (${files.length} files)` : ""}
+                        {isSingle
+                            ? "Delete Local File"
+                            : `Delete ${files.length} selected local files`}
                     </span>
                 </button>
 
-                {/* Add to .gitignore — 단일 파일인 경우 */}
-                {isSingle && (
+                {/* Add to .gitignore — the right-clicked file */}
+                {(
                     <div
                         className="relative"
                         onMouseEnter={() => setShowGitignoreSub(true)}
@@ -940,6 +958,71 @@ function SectionHeader({
     );
 }
 
+// ─── Revert confirmation ──────────────────────────────────────────────────────
+
+const REVERT_LIST_MAX = 15;
+
+const listFiles = (files: string[]) =>
+    files.slice(0, REVERT_LIST_MAX).join("\n") +
+    (files.length > REVERT_LIST_MAX
+        ? `\n... and ${files.length - REVERT_LIST_MAX} more`
+        : "");
+
+// Revert only restores tracked files: new (untracked) files are skipped and
+// listed as such in the confirmation.
+function buildRevertConfirm(files: string[], untracked: Set<string>) {
+    const sorted = [...files].sort();
+    const revertable = sorted.filter((f) => !untracked.has(f));
+    const skipped = sorted.filter((f) => untracked.has(f));
+    let message =
+        revertable.length === 1
+            ? "Revert changes to 1 file?"
+            : `Revert changes to ${revertable.length} files?`;
+    message += `\n\n${listFiles(revertable)}`;
+    if (skipped.length > 0) {
+        message += `\n\nSkipped (new files are not reverted):\n${listFiles(skipped)}`;
+    }
+    return { revertable, message };
+}
+
+// ─── Diffs for AI commit messages ─────────────────────────────────────────────
+
+// Pathspecs per `git diff` call, to stay well under the command line limit.
+const DIFF_PATHSPEC_BATCH = 100;
+
+const LFS_POINTER_RE = /^[+-]version https:\/\/git-lfs\.github\.com\/spec\/v1$/m;
+
+// Replaces the content of binary and LFS files in `git diff` output with a
+// one-line note (e.g. "Binary file modified: path"), so only text changes are
+// sent to the AI. `files` are the paths asked for, used to read the path from
+// each "diff --git" header.
+function summarizeNonTextChunks(
+    diff: string,
+    files: string[],
+    isLfsPath: (file: string) => boolean,
+): string {
+    return diff
+        .split(/^(?=diff --git )/m)
+        .map((chunk) => {
+            if (!chunk.startsWith("diff --git ")) return chunk;
+            const eol = chunk.indexOf("\n");
+            const header = eol === -1 ? chunk : chunk.slice(0, eol);
+            const path =
+                files.find((f) => header === `diff --git a/${f} b/${f}`) ??
+                header.slice("diff --git ".length);
+            const isBinary = /^Binary files .* differ$/m.test(chunk);
+            const isLfs = isLfsPath(path) || LFS_POINTER_RE.test(chunk);
+            if (!isBinary && !isLfs) return chunk;
+            const change = /^deleted file mode /m.test(chunk)
+                ? "deleted"
+                : /^new file mode /m.test(chunk)
+                  ? "added"
+                  : "modified";
+            return `${isLfs ? "LFS" : "Binary"} file ${change}: ${path}\n`;
+        })
+        .join("");
+}
+
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export function PendingTab({
@@ -1056,11 +1139,23 @@ export function PendingTab({
     const [selectedUnstaged, setSelectedUnstaged] = useState<Set<string>>(
         new Set(),
     );
-    const lastClickedUnstagedRef = useRef<string | null>(null);
+    // Anchor row for Shift+click ranges. State rather than a ref, so the
+    // click handler reads no ref (the React compiler lint flags that).
+    const [unstagedAnchor, setUnstagedAnchor] = useState<string | null>(null);
     const [selectedConflicts, setSelectedConflicts] = useState<Set<string>>(
         new Set(),
     );
     const lastClickedConflictRef = useRef<string | null>(null);
+    // The selected unstaged files that are still listed, in list order. A
+    // selection can outlive its files for a moment (after staging or a
+    // revert, until the next status arrives), so actions use this instead
+    // of the raw selection.
+    const unstagedNames = [
+        ...(status?.modified ?? []),
+        ...(status?.untracked ?? []),
+    ].map((f) => f.filename);
+    const selectedFiles = unstagedNames.filter((f) => selectedUnstaged.has(f));
+    const rootRef = useRef<HTMLDivElement>(null);
 
     // LFS state
     const [lfsLocks, setLfsLocks] = useState<LfsLock[]>([]);
@@ -1073,9 +1168,11 @@ export function PendingTab({
         x: number;
         y: number;
         files: string[];
+        clicked: string;
+        clickedUntracked: boolean;
+        allUntracked: boolean;
         isLocked: boolean;
         isModified: boolean;
-        hasUntracked: boolean;
         hasUnmerged: boolean;
         unmergedFile?: FileStatus;
     } | null>(null);
@@ -1215,11 +1312,9 @@ export function PendingTab({
         const isUntracked =
             status?.untracked?.some((f) => f.filename === filename) ?? false;
 
-        if (shiftKey && lastClickedUnstagedRef.current) {
+        if (shiftKey && unstagedAnchor) {
             // Shift+Click: 범위 선택
-            const anchorIdx = allUnstagedNames.indexOf(
-                lastClickedUnstagedRef.current,
-            );
+            const anchorIdx = allUnstagedNames.indexOf(unstagedAnchor);
             const currentIdx = allUnstagedNames.indexOf(filename);
             if (anchorIdx !== -1 && currentIdx !== -1) {
                 const start = Math.min(anchorIdx, currentIdx);
@@ -1234,25 +1329,25 @@ export function PendingTab({
                 onFilePreview?.(filename, false, isUntracked);
             }
         } else if (ctrlKey) {
-            // Ctrl+Click: 개별 토글
-            setSelectedUnstaged((prev) => {
-                const next = new Set(prev);
-                if (next.has(filename)) {
-                    next.delete(filename);
-                } else {
-                    next.add(filename);
-                    setPreviewKey(`u:${filename}`);
-                    onFilePreview?.(filename, false, isUntracked);
-                }
-                return next;
-            });
-            lastClickedUnstagedRef.current = filename;
+            // Ctrl+Click: toggle one row. The next selection is computed
+            // here rather than in a state updater, because the preview
+            // callback updates App state and must not run during render.
+            const next = new Set(selectedUnstaged);
+            const adding = !next.has(filename);
+            if (adding) next.add(filename);
+            else next.delete(filename);
+            setSelectedUnstaged(next);
+            if (adding) {
+                setPreviewKey(`u:${filename}`);
+                onFilePreview?.(filename, false, isUntracked);
+            }
+            setUnstagedAnchor(filename);
         } else {
             // 일반 클릭: 단일 선택
             setSelectedUnstaged(new Set([filename]));
             setPreviewKey(`u:${filename}`);
             onFilePreview?.(filename, false, isUntracked);
-            lastClickedUnstagedRef.current = filename;
+            setUnstagedAnchor(filename);
         }
     };
 
@@ -1291,10 +1386,16 @@ export function PendingTab({
         });
 
     const handleStageSelected = async () => {
-        if (selectedUnstaged.size === 0) return;
-        const files = [...selectedUnstaged];
+        if (selectedFiles.length === 0) return;
+        const files = selectedFiles;
         setSelectedUnstaged(new Set());
         await handleStage(files);
+    };
+
+    // Selects every unstaged file (modified and new). The preview is left
+    // as it is.
+    const handleSelectAllUnstaged = () => {
+        setSelectedUnstaged(new Set(unstagedNames));
     };
 
     const handleUnstage = (files: string[]) =>
@@ -1302,75 +1403,69 @@ export function PendingTab({
             await gitUnstage(repo, files);
         });
 
-    const buildRevertMessage = async (files: string[], rp: string) => {
-        const MAX = 20;
-        const shown = files.length <= MAX ? files : files.slice(0, MAX);
-        const lines = await Promise.all(shown.map((f) => resolve(rp, f)));
-        if (files.length > MAX) lines.push("...");
-        return `Revert changes to ${files.length} file(s)?\n\n${lines.join("\n")}`;
-    };
+    // Repos with a commit in flight. A ref (not state) so a second click
+    // that lands before the next render is still rejected.
+    const committingRef = useRef<Set<string>>(new Set());
 
-    const handleDiscard = async (files: string[]) => {
-        const ok = await tauriConfirm(
-            await buildRevertMessage(files, repoPath),
-            { title: "Revert", kind: "warning" },
+    // Reverts the tracked files among `files` after a confirmation that
+    // lists them; new files are skipped. Does nothing for an empty list.
+    const revertFiles = async (rp: string, files: string[]) => {
+        if (files.length === 0) return;
+        // Never discard while a commit is running on this repo.
+        if (committingRef.current.has(rp)) return;
+        const untracked = new Set(
+            (status?.untracked ?? []).map((f) => f.filename),
         );
+        const { revertable, message } = buildRevertConfirm(files, untracked);
+        if (revertable.length === 0) {
+            await tauriMessage(
+                "Nothing to revert: new files are not reverted.\nUse Delete Local File to remove them.",
+                { title: "Revert", kind: "info" },
+            );
+            return;
+        }
+        const ok = await tauriConfirm(message, {
+            title: "Revert",
+            kind: "warning",
+        });
         if (!ok) return;
         try {
-            await gitDiscard(repoPath, files);
-            await fetchStatus();
+            await gitDiscard(rp, revertable);
+            if (repoPathRef.current === rp) await fetchStatus();
         } catch (e) {
             setError(String(e));
         }
     };
 
-    // Ctrl+R: 선택된 unstaged 파일 중 untracked 제외하고 revert
-    const ctrlRStateRef = useRef({ selectedUnstaged, status, repoPath });
-    // Repos with a commit in flight. A ref (not state) so a second click
-    // that lands before the next render is still rejected.
-    const committingRef = useRef<Set<string>>(new Set());
+    const handleDiscard = (files: string[]) => revertFiles(repoPath, files);
+
+    // Ctrl+R reverts the selected files (new files are skipped).
+    const ctrlRStateRef = useRef({ selectedFiles, repoPath, revertFiles });
     // Keep the latest values for the keydown listener; assigned after render,
     // not during it.
     useEffect(() => {
-        ctrlRStateRef.current = { selectedUnstaged, status, repoPath };
-    }, [selectedUnstaged, status, repoPath]);
+        ctrlRStateRef.current = { selectedFiles, repoPath, revertFiles };
+    });
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.ctrlKey && e.key === "r") {
                 e.preventDefault();
                 e.stopPropagation();
+                // This tab stays mounted while another tab is shown.
+                const root = rootRef.current;
+                if (!root || root.getClientRects().length === 0) return;
                 const {
-                    selectedUnstaged: sel,
-                    status: st,
+                    selectedFiles: selected,
                     repoPath: rp,
+                    revertFiles: revert,
                 } = ctrlRStateRef.current;
-                // Never discard while a commit is running on this repo.
-                if (committingRef.current.has(rp)) return;
-                if (sel.size === 0) return;
-                const untrackedNames = new Set(
-                    (st?.untracked ?? []).map((f) => f.filename),
-                );
-                const revertable = [...sel].filter(
-                    (f) => !untrackedNames.has(f),
-                );
-                if (revertable.length === 0) return;
-                buildRevertMessage(revertable, rp)
-                    .then((msg) =>
-                        tauriConfirm(msg, { title: "Revert", kind: "warning" }),
-                    )
-                    .then((ok) => {
-                        if (ok)
-                            gitDiscard(rp, revertable)
-                                .then(() => fetchStatus())
-                                .catch((e) => setError(String(e)));
-                    })
-                    .catch(() => {});
+                revert(rp, selected).catch(() => {});
             }
         };
         window.addEventListener("keydown", onKeyDown, { capture: true });
         return () =>
             window.removeEventListener("keydown", onKeyDown, { capture: true });
-    }, [fetchStatus]);
+    }, []);
 
     const handleDeleteFiles = async (files: string[]) => {
         const absolutePaths = await Promise.all(
@@ -1407,6 +1502,21 @@ export function PendingTab({
         }
     };
 
+    // Windows Explorer style target for an action on one unstaged row: on a
+    // selected row it is every selected file; on an unselected row that row
+    // becomes the only selected file and the sole target.
+    const rowActionTargets = (filename: string): string[] => {
+        if (selectedUnstaged.has(filename)) return selectedFiles;
+        setSelectedUnstaged(new Set([filename]));
+        setPreviewKey(`u:${filename}`);
+        onFilePreview?.(
+            filename,
+            false,
+            status?.untracked.some((f) => f.filename === filename) ?? false,
+        );
+        return [filename];
+    };
+
     const handleUnstagedContextMenu = (
         e: React.MouseEvent,
         filename: string,
@@ -1416,42 +1526,24 @@ export function PendingTab({
         e.preventDefault();
         e.stopPropagation();
 
-        // 우클릭한 파일이 선택에 포함되지 않으면 해당 파일만 선택
-        let targetFiles: string[];
-        if (selectedUnstaged.has(filename)) {
-            targetFiles = [...selectedUnstaged];
-        } else {
-            setSelectedUnstaged(new Set([filename]));
-            targetFiles = [filename];
-        }
-
-        const hasUntracked = targetFiles.some((f) => {
-            const found = [...(status?.untracked ?? [])].find(
-                (u) => u.filename === f,
-            );
-            return !!found;
-        });
-        const unmergedFile =
-            targetFiles.length === 1
-                ? (status?.unmerged ?? []).find(
-                      (u) => u.filename === targetFiles[0],
-                  )
-                : undefined;
-        const hasUnmerged = targetFiles.some((f) => {
-            const found = [...(status?.unmerged ?? [])].find(
-                (u) => u.filename === f,
-            );
-            return !!found;
-        });
+        const targetFiles = rowActionTargets(filename);
+        const untrackedNames = new Set(
+            (status?.untracked ?? []).map((u) => u.filename),
+        );
+        const unmergedFile = (status?.unmerged ?? []).find(
+            (u) => u.filename === filename,
+        );
 
         setCtxMenu({
             x: e.clientX,
             y: e.clientY,
             files: targetFiles,
+            clicked: filename,
+            clickedUntracked: untrackedNames.has(filename),
+            allUntracked: targetFiles.every((f) => untrackedNames.has(f)),
             isLocked,
             isModified: file.unstaged_status === "Modified",
-            hasUntracked,
-            hasUnmerged,
+            hasUnmerged: !!unmergedFile,
             unmergedFile,
         });
     };
@@ -1636,21 +1728,29 @@ export function PendingTab({
         }
     };
 
-    // Easy mode: commits only the selected unstaged files and pushes them.
-    // On any problem a popup explains it and the repo is left as it was.
+    // Easy mode: commits only the selected unstaged files and, when the
+    // branch has an upstream, pushes them, after a confirmation that lists
+    // the files. The repo overlay lists the steps as they run. On any problem
+    // a popup explains it and the repo is left as it was.
     const handleEasyCommit = async () => {
         if (!commitMessage.trim()) {
             setError("Commit message is required");
             return;
         }
-        if (selectedUnstaged.size === 0) {
+        if (selectedFiles.length === 0) {
             setError("Select the files to commit");
             return;
         }
         const committing = committingRef.current;
         if (committing.has(repoPath)) return;
         const commitRepo = repoPath;
-        const files = [...selectedUnstaged];
+        const files = selectedFiles;
+        const ok = await tauriConfirm(listFiles(files), {
+            title: `${syncStatus !== null ? "Easy Commit & Push" : "Easy Commit"} ${files.length} ${files.length === 1 ? "file" : "files"}?`,
+            kind: "info",
+        });
+        // A commit may have started on this repo while the dialog was open.
+        if (!ok || committing.has(commitRepo)) return;
         const untracked = new Set(
             (status?.untracked ?? []).map((f) => f.filename),
         );
@@ -1659,9 +1759,32 @@ export function PendingTab({
             ...(status?.modified ?? []),
             ...(status?.untracked ?? []),
         ].map((f) => f.filename);
+
+        // Overlay state: the planned steps, the running one and its text.
+        let plan: EasyCommitStep[] = [];
+        let current: EasyCommitStep | null = null;
+        let detail: string | undefined;
+        const showSteps = (failed?: EasyCommitStep) => {
+            const at = current ? plan.indexOf(current) : -1;
+            const steps: BusyStep[] = plan.map((step, i) => {
+                const { running, name } = EASY_COMMIT_STEP_TEXT[step];
+                if (step === failed) return { text: name, state: "failed" };
+                if (i < at || (failed === undefined && current === null))
+                    return { text: name, state: "done" };
+                if (i === at && failed === undefined)
+                    return { text: detail ?? running, state: "running" };
+                return { text: name, state: "pending" };
+            });
+            onBusyChange?.(
+                commitRepo,
+                plan.includes("push") ? "Easy Commit & Push" : "Easy Commit",
+                steps,
+            );
+        };
+
         committing.add(commitRepo);
         onBusyChange?.(commitRepo, "Easy Commit...");
-        let result;
+        let result: EasyCommitResult;
         try {
             result = await easyCommit({
                 cwd: commitRepo,
@@ -1670,30 +1793,52 @@ export function PendingTab({
                 message: commitMessage,
                 localChanges,
                 checkLfsLocks: hasLfsLockable,
-                onStep: (step) =>
-                    onBusyChange?.(commitRepo, EASY_COMMIT_STEP_LABELS[step]),
+                onPlan: (steps) => {
+                    plan = steps;
+                    current = steps[0] ?? null;
+                    detail = undefined;
+                    showSteps();
+                },
+                onStep: (step, text) => {
+                    current = step;
+                    detail = text;
+                    showSteps();
+                },
             });
         } catch (e) {
             result = {
-                status: "failed" as const,
+                status: "failed",
+                step: current ?? "commit",
                 title: "Easy Commit failed",
                 message: String(e),
             };
         } finally {
             committing.delete(commitRepo);
-            onBusyChange?.(commitRepo, null);
         }
+
         if (result.status === "ok") {
+            // Show every step checked for a moment before the overlay goes.
+            current = null;
+            showSteps();
+            await new Promise((r) => window.setTimeout(r, 600));
+            onBusyChange?.(commitRepo, null);
             updateCommitDraft(commitRepo, () => ({ message: "", amend: false }));
             if (repoPathRef.current === commitRepo) {
                 setSelectedUnstaged(new Set());
             }
             if (onCommitted) onCommitted(commitRepo);
             else if (repoPathRef.current === commitRepo) await fetchStatus();
-            onPushed?.(commitRepo);
+            if (result.pushed) onPushed?.(commitRepo);
             return;
         }
-        if (repoPathRef.current === commitRepo) await fetchStatus();
+        // Mark the failed step and keep it until the popup is dismissed. The
+        // popup opens over the overlay, so show the mark alone for a moment.
+        if (result.step && plan.length > 0) {
+            showSteps(result.step);
+            await new Promise((r) => window.setTimeout(r, 1000));
+        } else {
+            onBusyChange?.(commitRepo, null);
+        }
         const body =
             result.status === "blocked" && result.files?.length
                 ? `${result.message}\n\n${result.files.join("\n")}`
@@ -1702,6 +1847,111 @@ export function PendingTab({
             title: result.title,
             kind: result.status === "blocked" ? "warning" : "error",
         });
+        onBusyChange?.(commitRepo, null);
+        if (repoPathRef.current === commitRepo) await fetchStatus();
+    };
+
+    // Untracked files are invisible to `git diff`; build a new-file diff for
+    // each one. `--no-index` exits with 1 when the files differ. Runs a few
+    // git processes at a time and stops once `budget` chars are collected,
+    // since the review only sends the first aiReviewDiffLimit() chars anyway.
+    // With `isLfsPath` (commit messages), files whose content is left out get
+    // a one-line note instead of being skipped silently.
+    const buildUntrackedDiff = async (
+        files: string[],
+        budget: number,
+        signal: AbortSignal,
+        isLfsPath?: (file: string) => boolean,
+    ) => {
+        const parts: string[] = [];
+        let total = 0;
+        let next = 0;
+        const add = (text: string) => {
+            parts.push(text);
+            total += text.length;
+        };
+        const worker = async () => {
+            while (next < files.length && total < budget && !signal.aborted) {
+                const f = files[next++];
+                if (isLfsPath && isLfsPath(f)) {
+                    add(`New LFS file: ${f}\n`);
+                    continue;
+                }
+                const r = await runGit(
+                    [
+                        "-c",
+                        "core.quotePath=false",
+                        "diff",
+                        "--no-index",
+                        "--",
+                        "/dev/null",
+                        f,
+                    ],
+                    repoPath,
+                );
+                if (r.exit_code > 1) continue;
+                if (/^Binary files /m.test(r.stdout)) {
+                    if (isLfsPath) add(`New binary file: ${f}\n`);
+                    continue;
+                }
+                if (r.stdout.length > UNTRACKED_REVIEW_MAX_CHARS) {
+                    if (isLfsPath) add(`New file (too large to include): ${f}\n`);
+                    continue;
+                }
+                add(r.stdout);
+            }
+        };
+        await Promise.all(
+            Array.from({ length: UNTRACKED_REVIEW_CONCURRENCY }, worker),
+        );
+        return parts.join("\n");
+    };
+
+    // Builds the diff of the selected unstaged files for an AI commit message,
+    // without touching the index: `git diff` for tracked files and a new-file
+    // diff for untracked ones. Binary and LFS files appear as a one-line note.
+    const buildSelectedDiff = async (files: string[], signal: AbortSignal) => {
+        const untrackedNames = new Set(
+            (status?.untracked ?? []).map((f) => f.filename),
+        );
+        const tracked = files.filter((f) => !untrackedNames.has(f));
+        const untracked = files.filter((f) => untrackedNames.has(f));
+        const lfsExts = (
+            await getLfsLockableExtensions(repoPath).catch(() => [] as string[])
+        ).map((e) => e.toLowerCase());
+        const isLfsPath = (f: string) =>
+            lfsExts.some((ext) => f.toLowerCase().endsWith(ext));
+        const diffArgs = ["-c", "core.quotePath=false", "diff"];
+        let diff = "";
+        if (tracked.length > 0) {
+            // No pathspec when every modified file is selected.
+            const batches: string[][] = [];
+            if (tracked.length === (status?.modified.length ?? -1)) {
+                batches.push([]);
+            } else {
+                for (let i = 0; i < tracked.length; i += DIFF_PATHSPEC_BATCH) {
+                    batches.push(tracked.slice(i, i + DIFF_PATHSPEC_BATCH));
+                }
+            }
+            for (const batch of batches) {
+                const out = await runGitSimple(
+                    batch.length > 0 ? [...diffArgs, "--", ...batch] : diffArgs,
+                    repoPath,
+                );
+                diff += summarizeNonTextChunks(out, tracked, isLfsPath);
+            }
+        }
+        if (untracked.length > 0) {
+            diff +=
+                "\n" +
+                (await buildUntrackedDiff(
+                    untracked,
+                    aiCommitDiffLimit(aiConfig) - diff.length,
+                    signal,
+                    isLfsPath,
+                ));
+        }
+        return diff;
     };
 
     // Opens an "AI Commit Message" sidebar tab with a few candidates; picking
@@ -1711,11 +1961,16 @@ export function PendingTab({
             onOpenSettings?.();
             return;
         }
+        // Easy mode has no staging: the message describes the selected files.
+        const easyFiles = easyMode ? selectedFiles : null;
         const controller = new AbortController();
         const base = {
             id: crypto.randomUUID(),
             type: "commit" as const,
-            fileCount: status?.staged.length ?? 0,
+            source: easyFiles ? ("selected" as const) : ("staged" as const),
+            fileCount: easyFiles
+                ? easyFiles.length
+                : (status?.staged.length ?? 0),
             at: Date.now(),
             providerName: aiName,
             modelName: aiEffectiveModel(aiConfig),
@@ -1730,9 +1985,15 @@ export function PendingTab({
             abort: () => controller.abort(),
         });
         try {
-            const stagedDiff = await gitDiff(repoPath, undefined, true);
-            if (!stagedDiff.trim()) {
-                throw new Error("No staged changes to generate message from");
+            const commitDiff = easyFiles
+                ? await buildSelectedDiff(easyFiles, controller.signal)
+                : await gitDiff(repoPath, undefined, true);
+            if (!commitDiff.trim()) {
+                throw new Error(
+                    easyFiles
+                        ? "No selected changes to generate message from"
+                        : "No staged changes to generate message from",
+                );
             }
             // Examples are best-effort: a repo without commits has no history.
             // Fetch extra since merge/fixup commits are dropped; subjects are cheap.
@@ -1740,7 +2001,7 @@ export function PendingTab({
                 repoPath, "", 0, COMMIT_EXAMPLE_COUNT * 5, false,
             ).catch(() => []);
             const { candidates, respondedModel } = await generateAiCommitCandidates(
-                stagedDiff,
+                commitDiff,
                 pickCommitExamples(history),
                 aiConfig,
                 controller.signal,
@@ -1749,46 +2010,6 @@ export function PendingTab({
         } catch (e) {
             report({ ...base, status: "error", error: String(e), finishedAt: Date.now() });
         }
-    };
-
-    // Untracked files are invisible to `git diff`; build a new-file diff for
-    // each one. `--no-index` exits with 1 when the files differ. Runs a few
-    // git processes at a time and stops once `budget` chars are collected,
-    // since the review only sends the first aiReviewDiffLimit() chars anyway.
-    const buildUntrackedDiff = async (
-        files: string[],
-        budget: number,
-        signal: AbortSignal,
-    ) => {
-        const parts: string[] = [];
-        let total = 0;
-        let next = 0;
-        const worker = async () => {
-            while (next < files.length && total < budget && !signal.aborted) {
-                const f = files[next++];
-                const r = await runGit(
-                    [
-                        "-c",
-                        "core.quotePath=false",
-                        "diff",
-                        "--no-index",
-                        "--",
-                        "/dev/null",
-                        f,
-                    ],
-                    repoPath,
-                );
-                if (r.exit_code > 1) continue;
-                if (/^Binary files /m.test(r.stdout)) continue;
-                if (r.stdout.length > UNTRACKED_REVIEW_MAX_CHARS) continue;
-                parts.push(r.stdout);
-                total += r.stdout.length;
-            }
-        };
-        await Promise.all(
-            Array.from({ length: UNTRACKED_REVIEW_CONCURRENCY }, worker),
-        );
-        return parts.join("\n");
     };
 
     // Every click starts an independent review (its own sidebar tab). Closing
@@ -1890,11 +2111,32 @@ export function PendingTab({
     const unmergedFiles = status?.unmerged ?? [];
     const unstagedFiles = [...modifiedFiles, ...untrackedFiles];
 
+    // Easy Commit pushes when the branch tracks a remote branch; sync status
+    // is null without one.
+    const canPush = syncStatus !== null;
+
+    // Files an AI commit message would describe: the selected files in Easy
+    // mode (no staging there), the staged files otherwise.
+    const aiCommitFileCount = easyMode
+        ? selectedFiles.length
+        : stagedFiles.length;
+
+    const selectAllButton = (
+        <button
+            onClick={handleSelectAllUnstaged}
+            disabled={unstagedNames.length === 0}
+            title="Select all unstaged files (Ctrl+A)"
+            className="px-3 py-1 text-xs rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+        >
+            Select All
+        </button>
+    );
+
     // LFS 계산
     const lockedSet = new Set(lfsLocks.map((l) => l.filename));
 
     return (
-        <div className="flex flex-col h-full overflow-hidden">
+        <div ref={rootRef} className="flex flex-col h-full overflow-hidden">
             {/* ── Detached HEAD warning / rebase notice ── */}
             {headState?.kind === "detached" && (
                 <div className="shrink-0 px-3 py-1.5 text-xs font-medium bg-orange-400 text-orange-950 border-b border-orange-500">
@@ -1957,7 +2199,7 @@ export function PendingTab({
                             <button
                                 tabIndex={-1}
                                 onClick={handleAiCommitMessage}
-                                disabled={stagedFiles.length === 0}
+                                disabled={aiCommitFileCount === 0}
                                 title={
                                     aiIsConfigured(aiConfig)
                                         ? `Suggest commit messages with AI (${aiName})`
@@ -1966,23 +2208,29 @@ export function PendingTab({
                                 className="px-2 py-1 text-xs border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 whitespace-nowrap flex items-center gap-1"
                             >
                                 <span>✦</span>
-                                <span>AI commit message{aiBy}</span>
+                                <span>
+                                    AI commit message{aiBy} (
+                                    {aiCommitFileCount}{" "}
+                                    {aiCommitFileCount === 1 ? "file" : "files"})
+                                </span>
                             </button>
                         )}
                         {easyMode ? (
                             <button
                                 onClick={handleEasyCommit}
                                 disabled={
-                                    selectedUnstaged.size === 0 ||
+                                    selectedFiles.length === 0 ||
                                     !commitMessage.trim()
                                 }
-                                title="Fetch, commit the selected files and push"
+                                title={
+                                    canPush
+                                        ? "Fetch, commit the selected files and push"
+                                        : "Commit the selected files (no remote branch to push to)"
+                                }
                                 className="min-w-[8rem] px-3 py-1 text-xs font-medium text-white bg-green-600 rounded hover:bg-green-700 disabled:opacity-40 whitespace-nowrap"
                             >
-                                Easy Commit
-                                {selectedUnstaged.size > 0
-                                    ? ` (${selectedUnstaged.size})`
-                                    : ""}
+                                {canPush ? "Easy Commit & Push" : "Easy Commit"} (
+                                {selectedFiles.length})
                             </button>
                         ) : (
                             <button
@@ -2067,20 +2315,24 @@ export function PendingTab({
 
             {/* ── Stage bar: moves files between the lists around it (↑ stage
                  into the staged list above, ⇊ unstage into the list below) ── */}
-            <div className="shrink-0 flex items-center justify-center gap-2 px-3 py-1 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
+            <div className="relative shrink-0 flex items-center justify-center gap-2 px-3 py-1 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
+                {/* Left-aligned so the stage buttons stay centred. */}
+                <div className="absolute left-3 inset-y-0 flex items-center">
+                    {selectAllButton}
+                </div>
                 <button
                     onClick={handleStageSelected}
-                    disabled={selectedUnstaged.size === 0}
+                    disabled={selectedFiles.length === 0}
                     title={
-                        selectedUnstaged.size > 0
-                            ? `Stage ${selectedUnstaged.size} selected file(s)`
+                        selectedFiles.length > 0
+                            ? `Stage ${selectedFiles.length} selected file(s)`
                             : "Select files below to stage"
                     }
                     className="px-6 py-1 text-xs rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                 >
                     ↑ Stage Selected
-                    {selectedUnstaged.size > 0
-                        ? ` (${selectedUnstaged.size})`
+                    {selectedFiles.length > 0
+                        ? ` (${selectedFiles.length})`
                         : ""}
                 </button>
                 <button
@@ -2118,6 +2370,13 @@ export function PendingTab({
             </div>
 
             </>
+            )}
+
+            {/* Easy mode has no stage bar; keep Select All in the same place. */}
+            {easyMode && (
+                <div className="shrink-0 flex items-center px-3 py-1 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
+                    {selectAllButton}
+                </div>
             )}
 
             {/* ── Unstaged files + Locked files ── */}
@@ -2246,7 +2505,22 @@ export function PendingTab({
                         }
                     />
 
-                    <div className="flex-1 overflow-y-auto min-h-[2.5rem]">
+                    {/* Focusable so that clicking a row lets Ctrl+A select
+                        every unstaged file. */}
+                    <div
+                        tabIndex={-1}
+                        onKeyDown={(e) => {
+                            if (
+                                (e.ctrlKey || e.metaKey) &&
+                                !e.altKey &&
+                                e.key.toLowerCase() === "a"
+                            ) {
+                                e.preventDefault();
+                                handleSelectAllUnstaged();
+                            }
+                        }}
+                        className="flex-1 overflow-y-auto min-h-[2.5rem] outline-none"
+                    >
                         {unstagedFiles.length === 0 ? (
                             <div className="px-3 py-1.5 text-xs text-gray-400 italic">
                                 No unstaged changes
@@ -2297,9 +2571,11 @@ export function PendingTab({
                                                         "Untracked" && (
                                                         <button
                                                             onClick={() =>
-                                                                handleDiscard([
-                                                                    file.filename,
-                                                                ])
+                                                                handleDiscard(
+                                                                    rowActionTargets(
+                                                                        file.filename,
+                                                                    ),
+                                                                )
                                                             }
                                                             title="Discard"
                                                             className="px-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400 text-xs"
@@ -2347,9 +2623,11 @@ export function PendingTab({
                                                 x: e.clientX,
                                                 y: e.clientY,
                                                 files: [lock.filename],
+                                                clicked: lock.filename,
+                                                clickedUntracked: false,
+                                                allUntracked: false,
                                                 isLocked: true,
                                                 isModified: false,
-                                                hasUntracked: false,
                                                 hasUnmerged: false,
                                             });
                                         }}
@@ -2416,17 +2694,19 @@ export function PendingTab({
                     y={ctxMenu.y}
                     repoPath={repoPath}
                     files={ctxMenu.files}
-                    hasUntracked={ctxMenu.hasUntracked}
+                    clicked={ctxMenu.clicked}
+                    clickedUntracked={ctxMenu.clickedUntracked}
+                    allUntracked={ctxMenu.allUntracked}
                     hasUnmerged={ctxMenu.hasUnmerged}
                     isLocked={ctxMenu.isLocked}
                     isModified={ctxMenu.isModified}
                     onClose={() => setCtxMenu(null)}
-                    onStage={handleStage}
+                    onStage={easyMode ? undefined : handleStage}
                     onRevert={handleDiscard}
                     onRefresh={fetchStatus}
                     onDiff={handleDifftool}
                     onDeleteFiles={handleDeleteFiles}
-                    onUnlockLfs={() => handleUnlockLfs(ctxMenu.files[0])}
+                    onUnlockLfs={() => handleUnlockLfs(ctxMenu.clicked)}
                     onShowInWorkspaceFile={onShowInWorkspaceFile}
                     onShowInHistoryFile={onShowInHistoryFile}
                     onResolveMerge={
